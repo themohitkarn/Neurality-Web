@@ -20,6 +20,7 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
 
   const videoRef = useRef(null);
   const fileInputRef = useRef(null);
+  const nativeCameraInputRef = useRef(null);
 
   const { isPlaybackEnabled, pausePlayback, resumePlayback } = useVideoPlayback() || {};
 
@@ -209,34 +210,64 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
         
         {/* MODE: Select */}
         {mode === "select" && (
-          <div className="flex flex-col items-center gap-8 animate-in fade-in zoom-in duration-300">
-            <h2 className="text-xl font-bold">Add to story</h2>
-            <div className="grid grid-cols-2 gap-4 w-full max-w-sm px-6">
+          <div className="flex flex-col items-center gap-8 animate-in fade-in zoom-in duration-300 w-full max-w-md px-6">
+            <h2 className="text-xl font-bold font-display text-accent tracking-wide">Add to Story</h2>
+            
+            <div className="flex flex-col gap-4 w-full">
+              <button 
+                onClick={() => nativeCameraInputRef.current?.click()}
+                className="ghost-button flex items-center gap-4 px-6 py-5 rounded-2xl w-full border border-[color:var(--border)] hover:bg-[color:var(--surface-hover)] transition-all active:scale-95"
+              >
+                <div className="w-12 h-12 rounded-xl bg-emerald-500/10 flex items-center justify-center text-emerald-500 flex-shrink-0">
+                  <Camera size={24} />
+                </div>
+                <div className="text-left">
+                  <p className="font-bold text-sm text-ink">Take Photo</p>
+                  <p className="text-[11px] text-[color:var(--muted)]">Use your device camera</p>
+                </div>
+              </button>
+
               <button 
                 onClick={startCamera}
-                className="flex flex-col items-center justify-center gap-3 aspect-square rounded-3xl bg-[color:var(--bg-elevated)] border border-[color:var(--border)] hover:bg-[color:var(--surface)] transition-colors"
+                className="ghost-button flex items-center gap-4 px-6 py-5 rounded-2xl w-full border border-[color:var(--border)] hover:bg-[color:var(--surface-hover)] transition-all active:scale-95"
               >
-                <div className="w-14 h-14 rounded-full bg-blue-500/10 flex items-center justify-center text-blue-500">
-                  <Camera size={28} />
+                <div className="w-12 h-12 rounded-xl bg-blue-500/10 flex items-center justify-center text-blue-500 flex-shrink-0">
+                  <Camera size={24} />
                 </div>
-                <span className="font-medium text-sm">Camera</span>
+                <div className="text-left">
+                  <p className="font-bold text-sm text-ink">Webcam Studio</p>
+                  <p className="text-[11px] text-[color:var(--muted)]">Record in real-time in-app</p>
+                </div>
               </button>
-              
+
               <button 
                 onClick={() => fileInputRef.current?.click()}
-                className="flex flex-col items-center justify-center gap-3 aspect-square rounded-3xl bg-[color:var(--bg-elevated)] border border-[color:var(--border)] hover:bg-[color:var(--surface)] transition-colors"
+                className="ghost-button flex items-center gap-4 px-6 py-5 rounded-2xl w-full border border-[color:var(--border)] hover:bg-[color:var(--surface-hover)] transition-all active:scale-95"
               >
-                <div className="w-14 h-14 rounded-full bg-purple-500/10 flex items-center justify-center text-purple-500">
-                  <ImageIcon size={28} />
+                <div className="w-12 h-12 rounded-xl bg-purple-500/10 flex items-center justify-center text-purple-500 flex-shrink-0">
+                  <ImageIcon size={24} />
                 </div>
-                <span className="font-medium text-sm">Gallery</span>
+                <div className="text-left">
+                  <p className="font-bold text-sm text-ink">Open Gallery</p>
+                  <p className="text-[11px] text-[color:var(--muted)]">Choose a photo or video</p>
+                </div>
               </button>
             </div>
+
             <input 
               type="file" 
               ref={fileInputRef} 
               className="hidden" 
               accept="image/*,video/*"
+              onChange={handleFileSelect} 
+            />
+
+            <input 
+              type="file" 
+              ref={nativeCameraInputRef} 
+              className="hidden" 
+              accept="image/*"
+              capture="environment"
               onChange={handleFileSelect} 
             />
           </div>

@@ -4,19 +4,18 @@ import commService from "./communication";
 
 export const TOKEN_STORAGE_KEY = "neurality_token";
 
-const getEnvVariable = (key, localDefault, prodDefault) => {
+const getEnvVariable = (key, localDefault) => {
   const envVal = import.meta.env[key];
   if (envVal) return envVal;
   
   const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
-  console.warn(`[EnvCheck] ${key} is missing in environment variables. Dynamically falling back.`);
-  return isLocal ? localDefault : prodDefault;
+  if (isLocal) return localDefault;
+  throw new Error(`Missing required frontend environment variable: ${key}`);
 };
 
 const rawApiUrl = getEnvVariable(
   "VITE_API_URL", 
-  "http://localhost:5000/api", 
-  "https://neurality-web-api.onrender.com/api"
+  "http://localhost:5000/api"
 );
 export const API_BASE_URL = rawApiUrl.endsWith("/api") ? rawApiUrl : `${rawApiUrl}/api`;
 
@@ -33,8 +32,7 @@ const getBaseUrl = () => {
 export const SOCKET_BASE_URL = getBaseUrl();
 export const REALTIME_BASE_URL = getEnvVariable(
   "VITE_REALTIME_URL",
-  "http://localhost:5001",
-  "https://neurality-realtime.onrender.com"
+  "http://localhost:5001"
 );
 export const REALTIME_API_URL = import.meta.env.VITE_REALTIME_API_URL || `${REALTIME_BASE_URL}/api`;
 
@@ -148,6 +146,59 @@ const setupResponseInterceptor = (instance) => {
 setupResponseInterceptor(api);
 setupResponseInterceptor(realtimeApi);
 
+const BATCH_WINDOW_MS = 50;
+const pendingGetBatch = [];
+let batchTimer = null;
+
+const flushGetBatch = async () => {
+  const batch = pendingGetBatch.splice(0, pendingGetBatch.length);
+  batchTimer = null;
+  if (batch.length === 0) return;
+
+  try {
+    const { data } = await api.post("/batch", {
+      requests: batch.map(({ url, config }) => ({
+        method: "GET",
+        path: url,
+        params: config?.params || null,
+      })),
+    });
+
+    const responses = data?.responses || [];
+    batch.forEach((item, index) => {
+      const response = responses[index];
+      if (!response || response.error) {
+        item.reject(response?.error || new Error("Batched request failed"));
+        return;
+      }
+
+      item.resolve({
+        data: response.data,
+        status: response.status || 200,
+        headers: response.headers || {},
+        config: item.config,
+      });
+    });
+  } catch (_) {
+    await Promise.all(
+      batch.map((item) =>
+        api.get(item.url, item.config).then(item.resolve).catch(item.reject),
+      ),
+    );
+  }
+};
+
+export const batchApi = {
+  get: (url, config = {}) =>
+    new Promise((resolve, reject) => {
+      pendingGetBatch.push({ url, config, resolve, reject });
+      if (!batchTimer) {
+        batchTimer = window.setTimeout(flushGetBatch, BATCH_WINDOW_MS);
+      }
+    }),
+  flush: flushGetBatch,
+};
+
 export const getErrorMessage = (error) => {
   const msg = error?.response?.data?.message;
   if (!msg) return "Something went wrong. Please try again.";
@@ -169,6 +220,7 @@ export const getErrorMessage = (error) => {
 
 export const authApi = {
   checkIdentity: (payload) => api.post("/auth/check-identity", payload),
+  checkUsername: (username) => api.get("/auth/username-availability", { params: { username } }),
   sendOtp: (payload) => api.post("/auth/send-otp", payload),
   verifyOtp: (payload) => api.post("/auth/verify-otp", payload),
   loginVerify: (payload) => api.post("/auth/login-verify", payload),
@@ -187,6 +239,7 @@ export const authApi = {
   deleteSession: (sessionId) => api.delete(`/auth/sessions/${sessionId}`),
   linkIdentifier: (payload) => api.post("/auth/link-identifier", payload),
   unlinkIdentifier: (payload) => api.post("/auth/unlink-identifier", payload),
+  resetPassword: (payload) => api.post("/auth/reset-password", payload),
 };
 
 export const aiApi = {
@@ -218,6 +271,7 @@ export const postApi = {
   recommended: (limit = 6) => api.get(`/posts/recommended?limit=${limit}`),
   toggleLike: (postId) => api.post(`/posts/like/${postId}`),
   toggleRepost: (postId) => api.post(`/posts/repost/${postId}`),
+  toggleSave: (postId) => api.post(`/posts/save/${postId}`),
   delete: (postId) => api.delete(`/posts/${postId}`),
 };
 
@@ -246,6 +300,8 @@ export const reelApi = {
 export const commentApi = {
   add: (payload) => api.post("/comments/add", payload),
   remove: (commentId) => api.delete(`/comments/${commentId}`),
+  getByPost: (postId) => api.get(`/comments/post/${postId}`),
+  getByReel: (reelId) => api.get(`/comments/reel/${reelId}`),
 };
 
 export const chatApi = {
@@ -315,6 +371,8 @@ export const storyApi = {
   feed: () => api.get("/stories/feed"),
   markSeen: (storyId) => api.post(`/stories/${storyId}/seen`),
   react: (storyId, emoji) => api.post(`/stories/${storyId}/react`, { emoji }),
+  getViewers: (storyId) => api.get(`/stories/${storyId}/viewers`),
+  delete: (storyId) => api.delete(`/stories/${storyId}`),
 };
 
 export const notificationApi = {

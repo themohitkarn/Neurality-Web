@@ -134,6 +134,13 @@ def toggle_admin(user_id):
     if not user:
         return jsonify({"message": "User not found."}), 404
 
+    if user.id == g.current_user.id:
+        return jsonify({"message": "You cannot modify your own admin status."}), 400
+
+    # Only the primary admin (id=1) can demote other admins
+    if user.is_admin and g.current_user.id != 1:
+        return jsonify({"message": "Only the primary admin can demote other admins."}), 403
+
     user.is_admin = not user.is_admin
     db.session.commit()
     return jsonify({

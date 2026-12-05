@@ -1,6 +1,6 @@
-import { ImagePlus, Sparkles, WandSparkles, Volume2, VolumeX, X, Images, Music, Mic, Expand } from "lucide-react";
+import { ImagePlus, Sparkles, WandSparkles, Volume2, VolumeX, X, Images, Music, Mic, Expand, Camera } from "lucide-react";
 import AdaptiveEditorViewport from "./AdaptiveEditorViewport";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { detectMediaDimensions } from "../utils/mediaUtils";
 
 
@@ -30,6 +30,8 @@ export default function PostComposer({
   compact = false,
 }) {
   const [activeMeta, setActiveMeta] = useState(null);
+  const galleryInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
   const hasMultiFiles = selectedFiles && selectedFiles.length > 0;
   const primaryFile = hasMultiFiles ? selectedFiles[0] : selectedFile;
   const isVideo = primaryFile?.type?.startsWith("video/");
@@ -165,29 +167,53 @@ export default function PostComposer({
         </div>
 
         <div className="flex flex-col gap-3">
-          <label className="flex cursor-pointer items-center justify-between rounded-[24px] border border-dashed border-[color:var(--line)] bg-white/70 px-4 py-4 transition hover:bg-white">
-            <div className="flex-1">
+          <div className="card-elevated p-5 flex flex-col gap-4">
+            <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <p className="text-sm font-medium text-ink">Media upload</p>
-                {hasMultiFiles && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
-                    {selectedFiles.length} files
-                  </span>
-                )}
+                <Images size={18} className="text-[color:var(--accent)]" />
+                <p className="text-sm font-semibold text-ink">Add media to your drop</p>
               </div>
-              <p className="text-xs text-[color:var(--muted)] line-clamp-1">
-                {hasMultiFiles
-                  ? `${selectedFiles.length} files selected (carousel)`
-                  : selectedFile
-                    ? selectedFile.name
-                    : "Choose photo(s) or video · Select multiple for carousel"}
-              </p>
+              {hasMultiFiles && (
+                <span className="badge">
+                  {selectedFiles.length}
+                </span>
+              )}
             </div>
-            <span className="ghost-button flex items-center gap-1">
-              <Images size={14} />
-              Select
-            </span>
+            
+            <div className="grid grid-cols-2 gap-4">
+              <button
+                type="button"
+                onClick={() => galleryInputRef.current?.click()}
+                className="ghost-button flex flex-col items-center justify-center gap-3 py-6 rounded-2xl border border-[color:var(--border)] hover:bg-[color:var(--surface-hover)] transition-all active:scale-95"
+              >
+                <div className="w-10 h-10 rounded-full bg-[color:var(--accent-soft)] flex items-center justify-center text-[color:var(--accent)]">
+                  <Images size={20} />
+                </div>
+                <span className="text-xs font-bold text-ink">Open Gallery</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => cameraInputRef.current?.click()}
+                className="ghost-button flex flex-col items-center justify-center gap-3 py-6 rounded-2xl border border-[color:var(--border)] hover:bg-[color:var(--surface-hover)] transition-all active:scale-95"
+              >
+                <div className="w-10 h-10 rounded-full bg-emerald-500/10 flex items-center justify-center text-emerald-500">
+                  <Camera size={20} />
+                </div>
+                <span className="text-xs font-bold text-ink">Take Photo</span>
+              </button>
+            </div>
+
+            <p className="text-[10px] text-[color:var(--muted)] text-center">
+              {hasMultiFiles
+                ? `${selectedFiles.length} files selected (carousel)`
+                : selectedFile
+                  ? selectedFile.name
+                  : "Select photo(s), video, or capture from native camera"}
+            </p>
+
             <input
+              ref={galleryInputRef}
               type="file"
               accept="image/*,video/*"
               multiple
@@ -207,7 +233,26 @@ export default function PostComposer({
                 }
               }}
             />
-          </label>
+
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) {
+                  if (onFileSelect) {
+                    onFileSelect([file]);
+                    return;
+                  }
+                  setSelectedFile(file);
+                  if (setSelectedFiles) setSelectedFiles([]);
+                }
+              }}
+            />
+          </div>
 
           {/* Multi-file preview strip */}
           {hasMultiFiles && (

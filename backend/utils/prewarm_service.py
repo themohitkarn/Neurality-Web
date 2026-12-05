@@ -20,7 +20,7 @@ def prewarm_user_feed(user_id, app):
                 if not user:
                     return
 
-                logger.info(f"[PREWARMER] Prewarming recommendation candidates for user: {user.username} (ID: {user_id})")
+                logger.info("[PREWARMER] Prewarming recommendation candidates.")
                 
                 # 1. Warm user-specific recommendation cache
                 # Runs the recommender which pushes vectors, interactions & follow lists to Redis
@@ -41,9 +41,9 @@ def prewarm_user_feed(user_id, app):
                 sorted_ids = [r.id for r in sorted_reels]
                 RedisService.set("neurality:trending_reel_ids", sorted_ids, ttl=120)
 
-                logger.info(f"[PREWARMER] Cache prewarmed successfully for user {user.username} (ID: {user_id})")
-        except Exception as e:
-            logger.error(f"[PREWARMER] Error prewarming cache for user {user_id}: {str(e)}")
+                logger.info("[PREWARMER] Cache prewarmed successfully.")
+        except Exception:
+            logger.error("[PREWARMER] Cache prewarming failed.")
 
     # Execute in a lightweight background thread
     threading.Thread(target=_prewarm, name=f"prewarm-user-{user_id}", daemon=True).start()

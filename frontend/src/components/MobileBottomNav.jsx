@@ -21,8 +21,11 @@ export default function MobileBottomNav() {
     <nav
       className="fixed inset-x-0 bottom-0 z-40 lg:hidden"
       style={{
-        background: "var(--bg)",
-        borderTop: "1px solid var(--border)",
+        background: "var(--glass-bg-strong)",
+        backdropFilter: "blur(20px) saturate(180%)",
+        WebkitBackdropFilter: "blur(20px) saturate(180%)",
+        borderTop: "1px solid var(--glass-border)",
+        boxShadow: "0 -4px 20px rgba(0,0,0,0.3)",
         paddingBottom: "var(--safe-bottom)",
       }}
     >

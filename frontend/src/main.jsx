@@ -40,6 +40,14 @@ async function initNative() {
 
 initNative();
 
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(err => {
+      console.log('SW Registration failed: ', err);
+    });
+  });
+}
+
 // --- Non-blocking Global Toast to replace alerts ---
 window.toast = (msg) => {
   console.log("[Toast]", msg);

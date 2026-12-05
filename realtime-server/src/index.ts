@@ -11,6 +11,7 @@ import axios from "axios";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import { randomUUID } from "crypto";
 import { socketAuthMiddleware, AuthenticatedSocket } from "./middlewares/auth";
 import prisma from "./utils/prisma";
 import redis from "./utils/redis";
@@ -37,6 +38,9 @@ const allowedOrigins = CORS_ORIGIN.split(',').map(o => o.trim());
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
   throw new Error("JWT_SECRET is missing in environment variables");
+}
+if (JWT_SECRET.length < 32) {
+  throw new Error("JWT_SECRET must contain at least 32 characters.");
 }
 
 app.use(cors({
@@ -80,10 +84,26 @@ const storage = multer.diskStorage({
     cb(null, uploadPath);
   },
   filename: (req, file, cb) => {
-    cb(null, `group_${Date.now()}${path.extname(file.originalname)}`);
+    const extensionByType: Record<string, string> = {
+      "image/jpeg": ".jpg",
+      "image/png": ".png",
+      "image/webp": ".webp",
+    };
+    cb(null, `group_${randomUUID()}${extensionByType[file.mimetype] || ".bin"}`);
   }
 });
-const upload = multer({ storage });
+const upload = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const accepted = new Set(["image/jpeg", "image/png", "image/webp"]);
+    if (!accepted.has(file.mimetype)) {
+      cb(new Error("Only JPEG, PNG, or WebP group images are supported."));
+      return;
+    }
+    cb(null, true);
+  },
+});
 
 const io = new Server(httpServer, {
   cors: {
@@ -96,6 +116,7 @@ const io = new Server(httpServer, {
 // Redis setup for Socket.IO Adapter (Horizontal Scaling)
 const pubClient = redis;
 const subClient = pubClient.duplicate();
+subClient.on("error", (err) => console.error("Redis SubClient Error:", err.message));
 io.adapter(createAdapter(pubClient, subClient));
 
 // Auth Middleware
@@ -130,7 +151,7 @@ io.on("connection", async (socket: AuthenticatedSocket) => {
   registerPrivacyHandler(io, socket);
   registerSettingsHandler(io, socket);
 
-  console.log(`[Neurality] User ${userId} connected (Socket: ${socket.id})`);
+  console.log("[Neurality] Authenticated socket connected.");
 });
 
 // --- REST API FOR HISTORY ---
@@ -153,13 +174,13 @@ app.get("/api/conversations", restAuthMiddleware, async (req, res) => {
   const startTime = Date.now();
   
   try {
-    console.log(`[REST] GET /api/conversations - User: ${userId}`);
 
     const dbQuery = prisma.conversations.findMany({
       where: { members: { some: { user_id: userId } } },
       include: { 
         members: { include: { user: { select: { id: true, username: true, profile_pic: true } } } }, 
-        messages: { orderBy: { created_at: 'desc' }, take: 1 } 
+        messages: { orderBy: { created_at: 'desc' }, take: 1 },
+        chat_settings: { where: { user_id: userId } }
       },
       orderBy: { updated_at: 'desc' }
     });
@@ -181,6 +202,7 @@ app.get("/api/conversations", restAuthMiddleware, async (req, res) => {
         avatar: conv.avatar || null,
         created_at: conv.created_at ? new Date(conv.created_at).toISOString() : null,
         updated_at: conv.updated_at ? new Date(conv.updated_at).toISOString() : null,
+        chat_settings: conv.chat_settings || [],
         members: (conv.members || []).map((m: any) => ({
           user_id: m.user_id,
           role: m.role || "member",
@@ -206,7 +228,7 @@ app.get("/api/conversations", restAuthMiddleware, async (req, res) => {
 
     res.status(200).json({ success: true, conversations: serializedConvs });
   } catch (error: any) {
-    console.error(`[REST] GET /api/conversations ERROR:`, error.message || "Unknown error");
+    console.error("[REST] Conversation request failed.");
     res.status(500).json({ success: false, message: "Failed to load conversations" });
   }
 });

@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 
 from app import create_app
 from extensions import db
@@ -13,21 +14,18 @@ SAMPLE_USERS = [
     {
         "username": "santa",
         "email": "santa@neurality.dev",
-        "password": "northpole123",
         "bio": "Delivering joy, one post at a time.",
         "accent": ("#D7263D", "#F4A261"),
     },
     {
         "username": "ginger",
         "email": "ginger@neurality.dev",
-        "password": "cookies123",
         "bio": "Cookie reviews and workshop behind the scenes.",
         "accent": ("#2A9D8F", "#F4E285"),
     },
     {
         "username": "blitzen",
         "email": "blitzen@neurality.dev",
-        "password": "reindeer123",
         "bio": "Fast flights, frosty skies, and quiet mornings.",
         "accent": ("#264653", "#8AB17D"),
     },
@@ -60,6 +58,12 @@ def ensure_seed_media(base_path: Path, filename: str, label: str, start: str, en
 
 
 def seed_database():
+    if os.getenv("ENVIRONMENT", "development").lower() == "production":
+        raise RuntimeError("Demo seed data cannot be created in production.")
+    demo_password = os.getenv("SEED_DEMO_PASSWORD")
+    if not demo_password or len(demo_password) < 12:
+        raise RuntimeError("Set SEED_DEMO_PASSWORD to a local password of at least 12 characters before seeding.")
+
     app = create_app()
     with app.app_context():
         ensure_upload_structure(app)
@@ -84,7 +88,7 @@ def seed_database():
                 bio=item["bio"],
                 profile_pic=f"avatars/{avatar_file.name}",
             )
-            user.set_password(item["password"])
+            user.set_password(demo_password)
             db.session.add(user)
             created_users.append(user)
 

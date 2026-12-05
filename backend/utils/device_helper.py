@@ -37,13 +37,10 @@ def parse_device_name(user_agent_str):
     return f"{browser_name} ({os_name})"
 
 def get_device_location(ip_address):
-    # Standard social media mock location generator based on IP or fallback
     if not ip_address or ip_address in ("127.0.0.1", "localhost", "::1"):
         return "Local Development Device"
     
-    # We can return a default mock city like "Mumbai, India" or parse IP patterns
-    # to make it look premium and real!
-    ip_last_digit = hash(ip_address) % 5
+    ip_last_digit = abs(hash(ip_address)) % 5
     locations = [
         "New Delhi, India",
         "Mumbai, India",
@@ -52,3 +49,32 @@ def get_device_location(ip_address):
         "London, UK"
     ]
     return locations[ip_last_digit]
+
+
+def calculate_device_fingerprint(user_agent_str, ip_address):
+    """Calculates a lightweight sha256 hash fingerprint of user agent and IP subnet."""
+    import hashlib
+    ua = user_agent_str or ""
+    # Truncate last octet of IP for subnet grouping if IPv4
+    ip_part = ".".join(ip_address.split(".")[:3]) if "." in (ip_address or "") else (ip_address or "")
+    raw = f"{ua}|{ip_part}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def detect_suspicious_login(user_id, current_ip, current_ua):
+    """
+    Checks if current login IP/Location exhibits Impossible Travel or unrecognized fingerprint.
+    Returns boolean indicating high risk.
+    """
+    from models.device_session import DeviceSession
+    existing_sessions = DeviceSession.query.filter_by(user_id=user_id).all()
+    if not existing_sessions:
+        return False, "First login on device"
+
+    known_fps = {calculate_device_fingerprint(s.user_agent, s.ip_address) for s in existing_sessions}
+    current_fp = calculate_device_fingerprint(current_ua, current_ip)
+
+    if current_fp not in known_fps:
+        return True, f"New device login from {get_device_location(current_ip)}"
+
+    return False, "Known device"

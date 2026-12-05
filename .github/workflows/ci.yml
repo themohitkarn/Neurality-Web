@@ -1,0 +1,97 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  backend-checks:
+    name: Backend Python Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: 'backend/requirements.txt'
+
+      - name: Install Backend Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          python -m pip install pip-audit
+
+      - name: Audit Python Dependencies
+        run: |
+          python -m pip_audit -r backend/requirements.txt
+          python -m pip_audit -r fastapi-service/requirements.txt
+
+      - name: Verify Python Code Syntax
+        run: |
+          python -m py_compile backend/app.py
+          python -c "import compileall; compileall.compile_dir('backend', force=True)"
+
+  frontend-build:
+    name: Frontend Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'frontend/package-lock.json'
+
+      - name: Install Frontend Dependencies
+        run: |
+          cd frontend
+          npm ci
+
+      - name: Audit Frontend Dependencies
+        run: |
+          cd frontend
+          npm audit
+
+      - name: Build Frontend
+        run: |
+          cd frontend
+          npm run build
+
+  realtime-server-build:
+    name: Realtime Server Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: 'realtime-server/package-lock.json'
+
+      - name: Install Realtime Server Dependencies
+        run: |
+          cd realtime-server
+          npm ci
+
+      - name: Audit Realtime Dependencies
+        run: |
+          cd realtime-server
+          npm audit
+
+      - name: Generate Prisma Client & Build TypeScript
+        run: |
+          cd realtime-server
+          npx prisma generate
+          npm run build

@@ -23,6 +23,7 @@ export default function Beat() {
   const [sharedContent, setSharedContent] = useState(null);
   const [searchParams] = useSearchParams();
   const containerRef = useRef(null);
+  const wheelLockRef = useRef(false);
 
   const fetchBeats = useCallback(async (pageNum = 1, append = false) => {
     if (pageNum === 1) setLoading(true);
@@ -89,6 +90,42 @@ export default function Beat() {
       return () => el.removeEventListener('scroll', handleScroll);
     }
   }, [beats.length, hasMore, loading, page, fetchBeats]);
+
+  /* Desktop wheel/trackpad gate: advance one reel per gesture. */
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || beats.length === 0) return undefined;
+
+    const releaseWheel = () => {
+      wheelLockRef.current = false;
+    };
+
+    const handleWheel = (event) => {
+      if (Math.abs(event.deltaY) < Math.abs(event.deltaX) || Math.abs(event.deltaY) < 8) {
+        return;
+      }
+
+      event.preventDefault();
+      if (wheelLockRef.current) return;
+
+      wheelLockRef.current = true;
+      const direction = event.deltaY > 0 ? 1 : -1;
+      const currentIndex = Math.round(el.scrollTop / el.clientHeight);
+      const maxIndex = Math.max(beats.length - 1, 0);
+      const nextIndex = Math.max(0, Math.min(maxIndex, currentIndex + direction));
+
+      setActiveIndex(nextIndex);
+      el.scrollTo({
+        top: nextIndex * el.clientHeight,
+        behavior: "smooth",
+      });
+
+      window.setTimeout(releaseWheel, 420);
+    };
+
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => el.removeEventListener("wheel", handleWheel);
+  }, [beats.length]);
 
   const handleDeleteBeat = async (beatId) => {
     const target = beats.find((b) => b.id === beatId);
@@ -200,6 +237,7 @@ export default function Beat() {
         style={{
           background: "#000",
           scrollSnapType: "y mandatory",
+          touchAction: "pan-y",
           WebkitOverflowScrolling: "touch",
           maxWidth: "480px", 
           borderLeft: "1px solid var(--border)",

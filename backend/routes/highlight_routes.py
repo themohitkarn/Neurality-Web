@@ -1,4 +1,5 @@
 from flask import Blueprint, g, jsonify, request
+from sqlalchemy import and_, or_
 
 from extensions import db
 from models.social import CloseFriend, StoryHighlight, StoryHighlightItem
@@ -75,6 +76,20 @@ def add_to_highlight(highlight_id):
 @highlight_bp.get("/user/<int:user_id>")
 @token_required
 def get_user_highlights(user_id):
+    from models.user import User
+    owner = db.session.get(User, user_id)
+    if not owner:
+        return jsonify({"message": "User not found."}), 404
+    if not owner.can_view_profile(g.current_user.id):
+        return jsonify({"message": "Follow this user to view their highlights."}), 403
+    from models.social import BlockedUser
+    if BlockedUser.query.filter(
+        or_(
+            and_(BlockedUser.blocker_id == g.current_user.id, BlockedUser.blocked_id == user_id),
+            and_(BlockedUser.blocker_id == user_id, BlockedUser.blocked_id == g.current_user.id),
+        )
+    ).first():
+        return jsonify({"message": "User not found."}), 404
     highlights = StoryHighlight.query.filter_by(user_id=user_id).order_by(StoryHighlight.created_at.asc()).all()
     return jsonify({"highlights": [h.to_dict() for h in highlights]})
 
@@ -84,6 +99,19 @@ def get_user_highlights(user_id):
 def get_highlight_stories(highlight_id):
     highlight = db.session.get(StoryHighlight, highlight_id)
     if not highlight:
+        return jsonify({"message": "Highlight not found."}), 404
+
+    from models.user import User
+    owner = db.session.get(User, highlight.user_id)
+    if not owner or not owner.can_view_profile(g.current_user.id):
+        return jsonify({"message": "Highlight not found."}), 404
+    from models.social import BlockedUser
+    if BlockedUser.query.filter(
+        or_(
+            and_(BlockedUser.blocker_id == g.current_user.id, BlockedUser.blocked_id == owner.id),
+            and_(BlockedUser.blocker_id == owner.id, BlockedUser.blocked_id == g.current_user.id),
+        )
+    ).first():
         return jsonify({"message": "Highlight not found."}), 404
 
     items = highlight.items.order_by(StoryHighlightItem.position.asc()).all()

@@ -1,8 +1,8 @@
 import hashlib
-import random
+import secrets
 import re
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from flask import current_app, request
 from extensions import db
 from models.otp_verification import OtpVerification
@@ -32,7 +32,7 @@ def check_otp_cooldown(identifier: str, purpose: str) -> bool:
     ).order_by(OtpVerification.created_at.desc()).first()
 
     if recent:
-        elapsed = (datetime.utcnow() - recent.created_at).total_seconds()
+        elapsed = (datetime.now(timezone.utc).replace(tzinfo=None) - recent.created_at).total_seconds()
         if elapsed < 60:
             return False
     return True
@@ -50,9 +50,9 @@ def generate_and_dispatch_otp(identifier: str, purpose: str, device_info=None) -
     OtpVerification.query.filter_by(identifier=identifier, purpose=purpose, is_verified=False).delete()
 
     # 3. Generate OTP & expiry
-    otp = str(random.randint(100000, 999999))
+    otp = str(secrets.randbelow(900000) + 100000)
     hashed = hash_otp(otp)
-    expires_at = datetime.utcnow() + timedelta(minutes=5) # Hardened to 5 minutes
+    expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(minutes=5)
 
     # 4. Save to DB
     verification = OtpVerification(
@@ -72,13 +72,13 @@ def generate_and_dispatch_otp(identifier: str, purpose: str, device_info=None) -
         success = send_sms_otp(identifier, otp, purpose)
 
     if not success:
-        # If real delivery failed, we fall back to logging in console so it does not block devs/users completely
-        print(f"--- OTP DELIVERY FALLBACK to {identifier}: {otp} (Purpose: {purpose}) ---")
+        # Never keep a code that was not delivered or disclose it through logs.
+        db.session.delete(verification)
+        db.session.commit()
         return {
-            "success": True, 
-            "message": "OTP sent successfully (fallback).", 
-            "otp_id": verification.id,
-            "status_code": 200
+            "success": False,
+            "message": "Unable to deliver a verification code. Please try again later.",
+            "status_code": 503,
         }
 
     return {
@@ -98,10 +98,8 @@ def send_sms_otp(phone_number: str, otp: str, purpose: str) -> bool:
     enable_real_sms = current_app.config.get("ENABLE_REAL_SMS", False)
 
     if not enable_real_sms or not account_sid or not auth_token or not twilio_number:
-        # Graceful mock log fallback
-        logger.info(f"[MOCK SMS] Sent OTP to {phone_number}: {otp} (Purpose: {purpose})")
-        print(f"--- MOCK SMS SENT to {phone_number}: {otp} (Purpose: {purpose}) ---")
-        return True
+        logger.warning("SMS OTP delivery is not configured; refusing to log or accept the code.")
+        return False
 
     try:
         from twilio.rest import Client
@@ -111,9 +109,8 @@ def send_sms_otp(phone_number: str, otp: str, purpose: str) -> bool:
             from_=twilio_number,
             to=phone_number
         )
-        logger.info(f"Twilio SMS sent successfully to {phone_number}. SID: {message.sid}")
+        logger.info("Twilio SMS OTP delivery succeeded.")
         return True
-    except Exception as exc:
-        logger.error(f"Failed to send Twilio SMS to {phone_number}: {exc}", exc_info=True)
-        print(f"--- TWILIO SMS SEND FAILURE to {phone_number}: {exc} (OTP was {otp}) ---")
+    except Exception:
+        logger.error("Twilio SMS delivery failed.")
         return False

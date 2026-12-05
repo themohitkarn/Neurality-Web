@@ -1,7 +1,7 @@
 import re
-import random
-import traceback
-from datetime import datetime, timedelta
+from urllib.parse import urlsplit
+from datetime import datetime, timedelta, timezone
+from datetime import date
 
 from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import func, or_
@@ -31,6 +31,10 @@ def signup():
     payload = _get_payload()
     username = (payload.get("username") or "").strip()
     email = (payload.get("email") or "").strip().lower()
+    phone_number = (payload.get("phone_number") or "").strip()
+    verification_id = (payload.get("verification_id") or "").strip()
+    full_name = (payload.get("full_name") or "").strip()
+    birth_date_raw = (payload.get("birth_date") or "").strip()
     password = payload.get("password") or ""
     bio = (payload.get("bio") or "").strip()
 
@@ -43,14 +47,44 @@ def signup():
     if not EMAIL_REGEX.match(email):
         return jsonify({"message": "Please provide a valid email address."}), 400
 
-    if len(password) < 6:
-        return jsonify({"message": "Password must be at least 6 characters long."}), 400
+    if len(password) < 12:
+        return jsonify({"message": "Password must be at least 12 characters long."}), 400
+
+    if not re.fullmatch(r"[A-Za-z0-9._]{3,30}", username) or username.lower() in {"admin", "administrator", "support", "help", "root", "api", "security"}:
+        return jsonify({"message": "Choose a username with 3–30 letters, numbers, dots, or underscores."}), 400
+
+    if len(full_name) > 120:
+        return jsonify({"message": "Name must be 120 characters or fewer."}), 400
+    try:
+        birth_date = date.fromisoformat(birth_date_raw)
+    except (TypeError, ValueError):
+        return jsonify({"message": "A valid birth date is required."}), 400
+    today = date.today()
+    age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+    if birth_date > today or age < 13:
+        return jsonify({"message": "You must be at least 13 years old to create an account."}), 400
+
+    signup_identifier = phone_number or email
+    verification = OtpVerification.query.filter_by(
+        id=verification_id,
+        identifier=signup_identifier.lower(),
+        purpose="signup",
+        is_verified=True,
+    ).first() if verification_id else None
+    if not verification or verification.expires_at < datetime.utcnow():
+        return jsonify({"message": "Verify your email or phone number before creating an account."}), 400
 
     existing_user = User.query.filter(
         func.lower(User.username) == username.lower()
     ).first()
     if existing_user:
         return jsonify({"message": "An account with that username already exists."}), 409
+
+    existing_identifier = User.query.filter(
+        or_(func.lower(User.email) == email, User.phone_number == phone_number if phone_number else False)
+    ).first()
+    if existing_identifier:
+        return jsonify({"message": "An account already uses this email address or phone number."}), 409
 
     profile_pic_path = None
     if "profile_pic" in request.files and request.files["profile_pic"].filename:
@@ -60,7 +94,7 @@ def signup():
             return jsonify({"message": str(exc)}), 400
 
     try:
-        user = User(username=username, email=email, bio=bio or None, profile_pic=profile_pic_path)
+        user = User(username=username, email=email, phone_number=phone_number or None, full_name=full_name or None, bio=bio or None, profile_pic=profile_pic_path)
         user.set_password(password)
         db.session.add(user)
         db.session.flush()
@@ -79,16 +113,15 @@ def signup():
         )
         db.session.add(session)
         db.session.flush()
+        db.session.delete(verification)
 
         access_token = generate_access_token(user.id, session_id=session.id)
         refresh_token = generate_refresh_token_in_db(user.id, session_id=session.id)
 
         db.session.commit()
-    except Exception as exc:
+    except Exception:
         db.session.rollback()
-
-        traceback.print_exc()
-        current_app.logger.exception("Signup failed")
+        current_app.logger.error("Signup failed due to an internal error.")
 
         if profile_pic_path:
             try:
@@ -97,8 +130,7 @@ def signup():
                 pass
 
         return jsonify({
-            "error": type(exc).__name__,
-            "message": str(exc)
+            "message": "Unable to create account. Please try again."
         }), 500
 
     response = jsonify(
@@ -115,19 +147,14 @@ def signup():
             httponly=True,
             secure=True,
             samesite="None",
-            max_age=365 * 24 * 60 * 60  # 1 year (365 days)
+            max_age=30 * 24 * 60 * 60  # 30 days
         )
     return response, 201
 
 
 def get_client_ip():
-    if request.headers.get("CF-Connecting-IP"):
-        return request.headers.get("CF-Connecting-IP")
-    if request.headers.get("X-Forwarded-For"):
-        return request.headers.get("X-Forwarded-For").split(",")[0].strip()
-    if request.headers.get("X-Real-IP"):
-        return request.headers.get("X-Real-IP")
-    return request.remote_addr
+    # ProxyFix is configured at the WSGI boundary; do not trust client-supplied forwarding headers here.
+    return request.remote_addr or "unknown"
 
 @auth_bp.post("/login")
 @limiter.limit("5 per minute")
@@ -143,19 +170,36 @@ def login():
         or_(func.lower(User.email) == identifier.lower(), func.lower(User.username) == identifier.lower(), User.phone_number == identifier)
     ).all()
 
-    if not users:
-        return jsonify({"message": "Invalid credentials."}), 401
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    MAX_FAILED_ATTEMPTS = 10
+
+    # Check 15-minute temporary lockout
+    locked_users = []
+    for u in users:
+        if u.lockout_until and now < u.lockout_until:
+            locked_users.append(u)
+        elif u.lockout_until and now >= u.lockout_until:
+            # Lockout expired, reset attempts
+            u.failed_login_attempts = 0
+            u.lockout_until = None
+            db.session.commit()
+
+    if len(locked_users) == len(users) and len(users) > 0:
+        return jsonify({"message": "Account temporarily locked for 15 minutes due to multiple failed login attempts."}), 429
 
     matched_user = None
     for u in users:
+        if u.lockout_until and now < u.lockout_until:
+            continue
         if u.check_password(password):
             matched_user = u
             break
 
     if not matched_user:
-        # Increment failed login attempts for all matching accounts for security auditing
         for u in users:
             u.failed_login_attempts += 1
+            if u.failed_login_attempts >= MAX_FAILED_ATTEMPTS:
+                u.lockout_until = now + timedelta(minutes=15)
         db.session.commit()
         return jsonify({"message": "Invalid credentials."}), 401
 
@@ -233,7 +277,7 @@ def login():
             httponly=True,
             secure=True,
             samesite="None",
-            max_age=365 * 24 * 60 * 60  # 1 year (365 days)
+            max_age=30 * 24 * 60 * 60  # 30 days
         )
     return response
 
@@ -331,7 +375,7 @@ def login_verify():
             httponly=True,
             secure=True,
             samesite="None",
-            max_age=365 * 24 * 60 * 60  # 1 year (365 days)
+            max_age=30 * 24 * 60 * 60  # 30 days
         )
     return response
 
@@ -363,10 +407,11 @@ def change_password():
     if not g.current_user.check_password(current_password):
         return jsonify({"message": "Current password is incorrect."}), 401
 
-    if len(new_password) < 6:
-        return jsonify({"message": "New password must be at least 6 characters."}), 400
+    if len(new_password) < 12:
+        return jsonify({"message": "New password must be at least 12 characters."}), 400
 
     g.current_user.set_password(new_password)
+    g.current_user.token_version = (getattr(g.current_user, "token_version", 1) or 1) + 1
     # Revoke all device sessions on password change to force re-authentication
     DeviceSession.query.filter_by(user_id=g.current_user.id).delete()
     db.session.commit()
@@ -386,9 +431,7 @@ def delete_account():
     db.session.commit()
     return jsonify({"message": "Account deleted successfully."})
 
-import random
-from datetime import datetime, timedelta
-from models.otp_verification import OtpVerification
+
 
 @auth_bp.post("/check-identity")
 @limiter.limit("10 per minute")
@@ -404,11 +447,20 @@ def check_identity():
     # 1. We ONLY want to block if the username is already taken.
     # 2. Email and phone number are allowed to be reused across multiple accounts.
     if action == "signup":
+        if "@" in identifier and not EMAIL_REGEX.match(identifier):
+            return jsonify({"message": "Please provide a valid email address."}), 400
+        if "@" not in identifier and not re.fullmatch(r"\+[1-9]\d{7,14}", identifier):
+            return jsonify({"message": "Use a valid email address or phone number in international format."}), 400
         user_by_username = User.query.filter(func.lower(User.username) == identifier).first()
         if user_by_username:
             return jsonify({"message": "An account with this username already exists."}), 409
         
-        # If it's an email or phone, we allow it (exists = False for signup check so signup proceeds)
+        existing_contact = User.query.filter(
+            or_(func.lower(User.email) == identifier, User.phone_number == identifier)
+        ).first()
+        if existing_contact:
+            return jsonify({"message": "An account already uses this email address or phone number."}), 409
+
         return jsonify({
             "message": "Identity check passed.",
             "exists": False
@@ -425,12 +477,25 @@ def check_identity():
     ).first()
 
     if action == "login" and not user:
-        return jsonify({"message": "No account found with this identifier."}), 404
+        # Return same message to prevent username/email enumeration
+        return jsonify({"message": "Identity check passed.", "exists": True})
 
     return jsonify({
         "message": "Identity check passed.",
         "exists": True
     })
+
+
+@auth_bp.get("/username-availability")
+@limiter.limit("30 per minute")
+def username_availability():
+    username = (request.args.get("username") or "").strip()
+    reserved = {"admin", "administrator", "support", "help", "root", "api", "security"}
+    valid = bool(re.fullmatch(r"[A-Za-z0-9._]{3,30}", username)) and username.lower() not in reserved
+    if not valid:
+        return jsonify({"available": False, "valid": False})
+    exists = User.query.filter(func.lower(User.username) == username.lower()).first() is not None
+    return jsonify({"available": not exists, "valid": True})
 
 @auth_bp.post("/send-otp")
 @limiter.limit("5 per minute")
@@ -491,10 +556,58 @@ def verify_otp():
     verification.is_verified = True
     db.session.commit()
 
-    return jsonify({
+    reset_token = None
+    if purpose == "password_reset":
+        # Find user by identifier
+        user = User.query.filter(
+            or_(func.lower(User.email) == identifier, func.lower(User.username) == identifier, User.phone_number == identifier)
+        ).first()
+        if user:
+            from utils.jwt_helper import generate_password_reset_token
+            reset_token = generate_password_reset_token(user.id)
+
+    res_data = {
         "message": "OTP verified successfully.",
         "verification_id": verification.id
-    })
+    }
+    if reset_token:
+        res_data["reset_token"] = reset_token
+
+    return jsonify(res_data)
+
+
+@auth_bp.post("/reset-password")
+@limiter.limit("5 per minute")
+def reset_password():
+    payload = _get_payload()
+    reset_token = (payload.get("reset_token") or "").strip()
+    new_password = (payload.get("new_password") or "").strip()
+
+    if not reset_token or not new_password:
+        return jsonify({"message": "Reset token and new password are required."}), 400
+
+    if len(new_password) < 12:
+        return jsonify({"message": "New password must be at least 12 characters."}), 400
+
+    from utils.jwt_helper import verify_password_reset_token, invalidate_password_reset_token
+    claims = verify_password_reset_token(reset_token)
+    if not claims:
+        return jsonify({"message": "Invalid or expired reset token."}), 400
+
+    user = db.session.get(User, claims["user_id"])
+    if not user:
+        return jsonify({"message": "User not found."}), 404
+
+    user.set_password(new_password)
+    user.token_version = (getattr(user, "token_version", 1) or 1) + 1
+    # Single-use token invalidation
+    invalidate_password_reset_token(claims.get("jti"))
+
+    # Revoke all existing sessions for security
+    DeviceSession.query.filter_by(user_id=user.id).delete()
+    db.session.commit()
+
+    return jsonify({"message": "Password reset successfully. All sessions revoked. Please log in with your new password."})
 
 
 @auth_bp.get("/sessions")
@@ -560,25 +673,32 @@ def link_identifier():
     payload = _get_payload()
     identifier_type = payload.get("type") # "email" or "phone"
     value = (payload.get("value") or "").strip()
+    verification_id = (payload.get("verification_id") or "").strip()
     
     if not identifier_type or not value:
         return jsonify({"message": "Identifier type and value are required."}), 400
+
+    # Require OTP verification before linking
+    if not verification_id:
+        return jsonify({"message": "Please verify this identifier with an OTP first."}), 400
+
+    verification = OtpVerification.query.filter_by(
+        id=verification_id,
+        identifier=value.lower() if identifier_type == "email" else value,
+        purpose="link_identifier",
+        is_verified=True
+    ).first()
+
+    if not verification:
+        return jsonify({"message": "Invalid or expired verification. Please verify the identifier first."}), 400
         
     if identifier_type == "email":
         value = value.lower()
         if not EMAIL_REGEX.match(value):
             return jsonify({"message": "Invalid email address."}), 400
             
-        existing = User.query.filter(func.lower(User.email) == value).first()
-        if existing:
-            return jsonify({"message": "Email is already linked to another account."}), 409
-            
         g.current_user.email = value
     elif identifier_type == "phone":
-        existing = User.query.filter(User.phone_number == value).first()
-        if existing:
-            return jsonify({"message": "Phone number is already linked to another account."}), 409
-            
         g.current_user.phone_number = value
     else:
         return jsonify({"message": "Invalid identifier type."}), 400
@@ -619,6 +739,14 @@ def unlink_identifier():
 
 @auth_bp.post("/refresh")
 def refresh_token():
+    origin = request.headers.get("Origin")
+    if not origin:
+        referer = request.headers.get("Referer")
+        origin = f"{urlsplit(referer).scheme}://{urlsplit(referer).netloc}" if referer else None
+    origins = current_app.config.get("CORS_ORIGINS", [])
+    if not origin or origin.rstrip("/") not in {allowed.rstrip("/") for allowed in origins if allowed != "*"}:
+        return jsonify({"message": "Forbidden cross-origin refresh attempt."}), 403
+
     old_token = request.cookies.get("refresh_token")
     if not old_token:
         return jsonify({"message": "Refresh token missing."}), 401
@@ -640,7 +768,7 @@ def refresh_token():
         httponly=True,
         secure=True,
         samesite="None",
-        max_age=365 * 24 * 60 * 60  # 1 year (365 days)
+        max_age=30 * 24 * 60 * 60  # 30 days
     )
     return response
 

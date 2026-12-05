@@ -38,11 +38,18 @@ export default function CallInterface() {
   const remoteVideoRef = useRef(null);
   const remoteAudioRef = useRef(null);
 
-  // Timer logic
+  // Timer & Audio Session logic
   useEffect(() => {
     let interval;
     if (callStatus === STATES.ACTIVE) {
       interval = setInterval(() => setTimer(t => t + 1), 1000);
+      if (navigator.audioSession) {
+        try {
+          navigator.audioSession.type = 'play-and-record';
+        } catch (e) {
+          console.error("AudioSession setup failed:", e);
+        }
+      }
     } else {
       setTimer(0);
     }
@@ -85,12 +92,20 @@ export default function CallInterface() {
     const element = remoteVideoRef.current || remoteAudioRef.current;
     if (!element) return;
     try {
-      if (element.setSinkId) {
+      if (navigator.mediaDevices && navigator.mediaDevices.selectAudioOutput) {
+        const device = await navigator.mediaDevices.selectAudioOutput();
+        if (device && device.deviceId && element.setSinkId) {
+          await element.setSinkId(device.deviceId);
+          setSpeakerEnabled(device.deviceId === "default" || device.label?.toLowerCase().includes("speaker"));
+          console.log(`Audio output routed to device: ${device.label || device.deviceId}`);
+        }
+      } else if (element.setSinkId) {
         await element.setSinkId(speakerEnabled ? "default" : "communications");
+        setSpeakerEnabled(!speakerEnabled);
       } else {
         element.muted = !speakerEnabled;
+        setSpeakerEnabled(!speakerEnabled);
       }
-      setSpeakerEnabled(!speakerEnabled);
     } catch (err) {
       console.log("Speaker error", err);
     }

@@ -34,6 +34,45 @@ const FILTERS = [
   { id: "midnight", name: "Midnight", filter: "brightness(0.8) contrast(1.4) saturate(0.5) hue-rotate(200deg)" },
 ];
 
+function getExifOrientation(file) {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const view = new DataView(event.target.result);
+        if (view.getUint16(0, false) !== 0xFFD8) {
+          return resolve(-2);
+        }
+        const length = view.byteLength;
+        let offset = 2;
+        while (offset < length) {
+          if (view.getUint16(offset, false) === 0xFFE1) {
+            if (view.getUint32(offset + 4, false) !== 0x45786966) {
+              return resolve(-1);
+            }
+            let little = view.getUint16(offset + 10, false) === 0x4949;
+            let tags = view.getUint16(offset + 18, little);
+            offset += 20;
+            for (let i = 0; i < tags; i++) {
+              if (view.getUint16(offset + (i * 12), little) === 0x0112) {
+                return resolve(view.getUint16(offset + (i * 12) + 8, little));
+              }
+            }
+          } else if ((view.getUint16(offset, false) & 0xFF00) === 0xFF00) {
+            offset += view.getUint16(offset + 2, false) + 2;
+          } else {
+            break;
+          }
+        }
+        return resolve(-1);
+      } catch (e) {
+        resolve(-1);
+      }
+    };
+    reader.readAsArrayBuffer(file.slice(0, 64 * 1024));
+  });
+}
+
 export default function MediaEditor({ media, onClose, onSave }) {
   const [activeTab, setActiveTab] = useState("filter"); // filter, adjust, text, sticker, draw, layers
   const [selectedFilter, setSelectedFilter] = useState("none");
@@ -81,27 +120,93 @@ export default function MediaEditor({ media, onClose, onSave }) {
   };
 
   const [meta, setMeta] = useState(null);
+  const imgRef = useRef(null);
+  const [exifOrientation, setExifOrientation] = useState(1);
+
+  const drawCanvas = (img, orientation) => {
+    const canvas = canvasRef.current;
+    if (!canvas || !img) return;
+    const ctx = canvas.getContext("2d");
+    
+    let imgWidth = img.naturalWidth;
+    let imgHeight = img.naturalHeight;
+    
+    let totalRotation = 0;
+    if (orientation === 3) totalRotation = 180;
+    if (orientation === 6) totalRotation = 90;
+    if (orientation === 8) totalRotation = 270;
+    
+    totalRotation = (totalRotation + imageRotation) % 360;
+    const isRotated90or270 = totalRotation === 90 || totalRotation === 270;
+    
+    canvas.width = isRotated90or270 ? imgHeight : imgWidth;
+    canvas.height = isRotated90or270 ? imgWidth : imgHeight;
+    
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.filter = getFilterString();
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.rotate((totalRotation * Math.PI) / 180);
+    ctx.drawImage(img, -imgWidth / 2, -imgHeight / 2, imgWidth, imgHeight);
+    ctx.restore();
+  };
 
   useEffect(() => {
     let isMounted = true;
-    if (media.file) {
-      setIsInitializing(true);
-      detectMediaDimensions(media.file)
-        .then(m => {
-          if (isMounted) {
-            setMeta(m);
-            setIsInitializing(false);
-          }
-        })
-        .catch(err => {
-          console.error("Media analysis failed:", err);
-          if (isMounted) setIsInitializing(false);
-        });
-    } else {
+    if (media.type === "video") {
       setIsInitializing(false);
+      return;
     }
+    
+    const parseExifAndLoad = async () => {
+      setIsInitializing(true);
+      let orientation = 1;
+      if (media.file) {
+        orientation = await getExifOrientation(media.file);
+        if (orientation < 1) orientation = 1;
+      }
+      
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.src = media.url;
+      img.onload = () => {
+        if (isMounted) {
+          imgRef.current = img;
+          setExifOrientation(orientation);
+          const isRot90 = orientation === 6 || orientation === 8;
+          const w = isRot90 ? img.naturalHeight : img.naturalWidth;
+          const h = isRot90 ? img.naturalWidth : img.naturalHeight;
+          const ratio = w / h;
+          let calculatedOrientation = "portrait";
+          if (ratio > 1.2) calculatedOrientation = "landscape";
+          else if (ratio === 1) calculatedOrientation = "square";
+          setMeta({
+            width: w,
+            height: h,
+            aspectRatio: ratio > 1.2 ? "16:9" : ratio < 0.8 ? "9:16" : "1:1",
+            orientation: calculatedOrientation
+          });
+          
+          setIsInitializing(false);
+          setTimeout(() => {
+            if (isMounted && canvasRef.current) drawCanvas(img, orientation);
+          }, 50);
+        }
+      };
+      img.onerror = () => {
+        if (isMounted) setIsInitializing(false);
+      };
+    };
+
+    parseExifAndLoad();
     return () => { isMounted = false; };
-  }, [media.file]);
+  }, [media.url, media.type]);
+
+  useEffect(() => {
+    if (imgRef.current) {
+      drawCanvas(imgRef.current, exifOrientation);
+    }
+  }, [selectedFilter, adjustments, imageRotation, exifOrientation]);
 
   // Drawing Handlers
   const startDrawing = (e) => {
@@ -231,39 +336,171 @@ export default function MediaEditor({ media, onClose, onSave }) {
 
 
   const handleExport = async () => {
-    if (!editorRef.current) return;
+    if (media.type === "video") {
+      onSave({
+        blob: null,
+        layers,
+        paths,
+        selectedFilter,
+        imageRotation,
+        adjustments
+      });
+      return;
+    }
+
     setIsExporting(true);
     
     try {
-      // Clear selection before export
       setSelectedLayerId(null);
-      
-      // Wait a bit for UI to update
-      await new Promise(r => setTimeout(r, 100));
-      
-      let blob = null;
-      if (media.type !== "video") {
-        blob = await toBlob(editorRef.current, {
-          quality: 0.95,
-          cacheBust: true,
-          fontEmbedCSS: "", // Skip font embedding to avoid CORS SecurityError
-          // Filter out cross-origin stylesheets that cause SecurityError
-          filter: (node) => {
-            if (node.tagName === "LINK" && node.rel === "stylesheet") {
-              try {
-                // Test if we can access the stylesheet
-                return !!node.sheet;
-              } catch (e) {
-                return false;
-              }
-            }
-            return true;
-          }
+      await new Promise(r => setTimeout(r, 50));
+
+      const imageLoadPromises = layers
+        .filter(l => l.type === "image")
+        .map(layer => {
+          return new Promise((resolve) => {
+            const img = new Image();
+            img.crossOrigin = "anonymous";
+            img.src = layer.content;
+            img.onload = () => {
+              layer.imageElement = img;
+              resolve();
+            };
+            img.onerror = () => {
+              resolve();
+            };
+          });
         });
+      await Promise.all(imageLoadPromises);
+
+      const exportCanvas = document.createElement("canvas");
+      const ctx = exportCanvas.getContext("2d");
+      
+      const img = imgRef.current;
+      if (!img) throw new Error("Base image not loaded");
+      
+      let imgWidth = img.naturalWidth;
+      let imgHeight = img.naturalHeight;
+      
+      let totalRotation = 0;
+      if (exifOrientation === 3) totalRotation = 180;
+      if (exifOrientation === 6) totalRotation = 90;
+      if (exifOrientation === 8) totalRotation = 270;
+      
+      totalRotation = (totalRotation + imageRotation) % 360;
+      const isRotated90or270 = totalRotation === 90 || totalRotation === 270;
+      
+      const MAX_DIM = 1920;
+      let targetW = isRotated90or270 ? imgHeight : imgWidth;
+      let targetH = isRotated90or270 ? imgWidth : imgHeight;
+      
+      if (targetW > MAX_DIM || targetH > MAX_DIM) {
+        if (targetW > targetH) {
+          targetH = (targetH / targetW) * MAX_DIM;
+          targetW = MAX_DIM;
+        } else {
+          targetW = (targetW / targetH) * MAX_DIM;
+          targetH = MAX_DIM;
+        }
       }
       
+      exportCanvas.width = targetW;
+      exportCanvas.height = targetH;
+      
+      ctx.save();
+      ctx.filter = getFilterString();
+      ctx.translate(exportCanvas.width / 2, exportCanvas.height / 2);
+      ctx.rotate((totalRotation * Math.PI) / 180);
+      
+      const drawW = isRotated90or270 ? targetH : targetW;
+      const drawH = isRotated90or270 ? targetW : targetH;
+      ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+      
+      paths.forEach(path => {
+        if (path.points.length < 2) return;
+        ctx.beginPath();
+        ctx.strokeStyle = path.color;
+        ctx.lineWidth = (path.size / 100) * exportCanvas.width;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        
+        const p0 = path.points[0];
+        ctx.moveTo((p0.x / 100) * exportCanvas.width, (p0.y / 100) * exportCanvas.height);
+        for (let i = 1; i < path.points.length; i++) {
+          const p = path.points[i];
+          ctx.lineTo((p.x / 100) * exportCanvas.width, (p.y / 100) * exportCanvas.height);
+        }
+        ctx.stroke();
+      });
+      
+      layers.forEach(layer => {
+        ctx.save();
+        const lx = (layer.x / 100) * exportCanvas.width;
+        const ly = (layer.y / 100) * exportCanvas.height;
+        ctx.translate(lx, ly);
+        ctx.rotate((layer.rotation * Math.PI) / 180);
+        
+        const layerScale = layer.scale || 1;
+        
+        if (layer.type === "text") {
+          const baseFontSize = layer.fontSize || 32;
+          const relativeFontSize = (baseFontSize / 400) * exportCanvas.width * layerScale;
+          ctx.font = `bold ${relativeFontSize}px ${layer.fontFamily || "Inter, sans-serif"}`;
+          ctx.fillStyle = layer.color || "#ffffff";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.shadowColor = "rgba(0, 0, 0, 0.6)";
+          ctx.shadowBlur = relativeFontSize * 0.2;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = relativeFontSize * 0.05;
+          
+          const lines = layer.content.split("\n");
+          const lineHeight = relativeFontSize * 1.25;
+          const totalHeight = lineHeight * (lines.length - 1);
+          lines.forEach((line, index) => {
+            ctx.fillText(line, 0, -totalHeight / 2 + index * lineHeight);
+          });
+        } else if (layer.type === "sticker") {
+          const relativeSize = (64 / 400) * exportCanvas.width * layerScale;
+          ctx.font = `${relativeSize}px sans-serif`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(layer.content, 0, 0);
+        } else if (layer.type === "image" && layer.imageElement) {
+          const layerImg = layer.imageElement;
+          const maxDim = (200 / 400) * exportCanvas.width * layerScale;
+          let w = layerImg.naturalWidth;
+          let h = layerImg.naturalHeight;
+          if (w > h) {
+            h = (h / w) * maxDim;
+            w = maxDim;
+          } else {
+            w = (w / h) * maxDim;
+            h = maxDim;
+          }
+          ctx.drawImage(layerImg, -w / 2, -h / 2, w, h);
+        }
+        ctx.restore();
+      });
+      
+      const exportBlob = () => {
+        return new Promise((resolve) => {
+          exportCanvas.toBlob((blob) => {
+            if (blob) {
+              resolve(blob);
+            } else {
+              exportCanvas.toBlob((fallbackBlob) => {
+                resolve(fallbackBlob);
+              }, "image/jpeg", 0.85);
+            }
+          }, "image/webp", 0.85);
+        });
+      };
+      
+      const compressedBlob = await exportBlob();
+      
       onSave({
-        blob,
+        blob: compressedBlob,
         layers,
         paths,
         selectedFilter,
@@ -272,8 +509,7 @@ export default function MediaEditor({ media, onClose, onSave }) {
       });
     } catch (err) {
       console.error("Export error:", err);
-      // Fallback: try to export just the image if the whole container fails
-      alert("Failed to export full canvas due to security restrictions. Try again or check console.");
+      alert("Failed to export media using high-performance canvas engine.");
     } finally {
       setIsExporting(false);
     }
@@ -396,16 +632,9 @@ export default function MediaEditor({ media, onClose, onSave }) {
               playsInline
             />
           ) : (
-            <img 
-              src={media.url} 
-              alt="Original" 
-              crossOrigin="anonymous"
-              className={`w-full h-full transition-all duration-300 z-10 ${media.content ? "blur-2xl scale-110 opacity-60" : ""} ${isLandscape ? "object-contain" : "object-cover"}`}
-              style={{ 
-                filter: getFilterString(),
-                transform: `rotate(${imageRotation}deg)`
-              }}
-              draggable={false}
+            <canvas
+              ref={canvasRef}
+              className={`w-full h-full transition-all duration-300 z-10 ${media.content ? "blur-2xl scale-110 opacity-60" : ""} object-contain`}
             />
           )}
 

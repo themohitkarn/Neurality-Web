@@ -1,34 +1,59 @@
-import { useState } from "react";
-import { Send } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Send, Loader2 } from "lucide-react";
 
 import BottomSheet from "./BottomSheet";
 import Avatar from "./Avatar";
 import { hapticLight } from "../utils/capacitor";
+import { commentApi } from "../services/api";
 
 
 export default function BeatComments({ open, onClose, beatId }) {
   const [comments, setComments] = useState([]);
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  // Comments are loaded from the existing comment system
-  // For now, this is a placeholder that can be wired to the backend
+  useEffect(() => {
+    if (!open || !beatId) return;
 
-  const handleSubmit = (e) => {
+    let isMounted = true;
+    setLoading(true);
+
+    commentApi
+      .getByReel(beatId)
+      .then(({ data }) => {
+        if (isMounted) {
+          setComments(data.comments || []);
+        }
+      })
+      .catch((err) => console.error("Reel comments fetch error:", err))
+      .finally(() => {
+        if (isMounted) setLoading(false);
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [open, beatId]);
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!draft.trim()) return;
+    if (!draft.trim() || submitting || !beatId) return;
     hapticLight();
-    // TODO: Wire to commentApi.add({ post_id: beatId, content: draft })
-    setComments((prev) => [
-      ...prev,
-      {
-        id: Date.now(),
-        username: "you",
-        content: draft.trim(),
-        created_at: new Date().toISOString(),
-      },
-    ]);
-    setDraft("");
+    const content = draft.trim();
+    setSubmitting(true);
+
+    try {
+      const { data } = await commentApi.add({ reel_id: beatId, content });
+      if (data.comment) {
+        setComments((prev) => [...prev, data.comment]);
+      }
+      setDraft("");
+    } catch (err) {
+      console.error("Failed to add reel comment:", err);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -36,7 +61,11 @@ export default function BeatComments({ open, onClose, beatId }) {
       <div className="flex flex-col h-full">
         {/* Comments list */}
         <div className="flex-1 overflow-y-auto space-y-4 pb-4">
-          {comments.length === 0 ? (
+          {loading ? (
+            <div className="flex justify-center py-12">
+              <Loader2 className="animate-spin text-[color:var(--accent)]" size={24} />
+            </div>
+          ) : comments.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-12 text-center">
               <p className="text-lg font-semibold" style={{ color: "var(--text-primary)" }}>
                 No comments yet
@@ -46,22 +75,26 @@ export default function BeatComments({ open, onClose, beatId }) {
               </p>
             </div>
           ) : (
-            comments.map((comment) => (
-              <div key={comment.id} className="flex gap-3">
-                <Avatar name={comment.username} size="sm" />
-                <div className="flex-1">
-                  <p className="text-sm">
-                    <span className="font-semibold mr-1.5" style={{ color: "var(--text-primary)" }}>
-                      {comment.username}
-                    </span>
-                    <span style={{ color: "var(--text-secondary)" }}>{comment.content}</span>
-                  </p>
-                  <p className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>
-                    Just now
-                  </p>
+            comments.map((comment) => {
+              const username = comment.author?.username || comment.username || "Anonymous";
+              const avatarPic = comment.author?.profile_pic;
+              return (
+                <div key={comment.id} className="flex gap-3">
+                  <Avatar name={username} src={avatarPic} size="sm" />
+                  <div className="flex-1">
+                    <p className="text-sm">
+                      <span className="font-semibold mr-1.5" style={{ color: "var(--text-primary)" }}>
+                        {username}
+                      </span>
+                      <span style={{ color: "var(--text-secondary)" }}>{comment.content}</span>
+                    </p>
+                    <p className="text-[11px] mt-1" style={{ color: "var(--text-muted)" }}>
+                      {comment.created_at ? new Date(comment.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Just now"}
+                    </p>
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 

@@ -70,6 +70,8 @@ const AdaptiveMediaRenderer = forwardRef(({
         <img
           src={src}
           alt={alt}
+          loading="lazy"
+          decoding="async"
           className={`${mediaStyles} z-10 ${className}`}
           onLoad={() => setIsLoaded(true)}
         />

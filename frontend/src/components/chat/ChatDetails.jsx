@@ -83,6 +83,12 @@ export default function ChatDetails({
     if (settings.disappearing_timer !== undefined) setVanishTimer(settings.disappearing_timer);
   }, [settings]);
 
+  useEffect(() => {
+    if (activeSubpage === "nicknames") {
+      setNicknameInput(settings.nickname_peer || "");
+    }
+  }, [activeSubpage, settings.nickname_peer]);
+
   const handleSelectTheme = (themeId) => {
     setActiveTheme(themeId);
     injectChatTheme(themeId);
@@ -116,6 +122,7 @@ export default function ChatDetails({
         key: "nickname_peer",
         value: nicknameInput.trim()
       });
+      onUpdateSettings("nickname_peer", nicknameInput.trim());
       showFeedback("Nickname saved!");
       setTimeout(() => setActiveSubpage(null), 1000);
     }
@@ -461,8 +468,11 @@ export default function ChatDetails({
                     />
                     
                     <button
-                      onClick={handleSaveNickname}
-                      className="w-full py-3.5 rounded-xl bg-accent text-white font-bold text-xs transition-all active:scale-95 shadow-md shadow-accent/20"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSaveNickname();
+                      }}
+                      className="w-full py-3.5 rounded-xl bg-accent text-white font-bold text-xs transition-all active:scale-95 shadow-md shadow-accent/20 relative z-50"
                     >
                       Save Nickname
                     </button>

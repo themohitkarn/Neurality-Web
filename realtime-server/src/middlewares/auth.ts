@@ -13,7 +13,6 @@ export const socketAuthMiddleware = async (
   socket: AuthenticatedSocket,
   next: (err?: Error) => void
 ) => {
-  console.log("[Auth] Handshake auth:", socket.handshake.auth);
   const token = socket.handshake.auth?.token || socket.handshake.headers?.authorization?.split(" ")[1];
 
 
@@ -26,21 +25,18 @@ export const socketAuthMiddleware = async (
       user_id: number;
     };
 
-    console.log("[Auth] Querying user:", decoded.user_id);
     const user = await prisma.users.findUnique({
       where: { id: decoded.user_id },
       select: { id: true, username: true },
     });
-    console.log("[Auth] User result:", user);
-
     if (!user) {
       return next(new Error("Authentication error: User not found"));
     }
 
     socket.user = user;
     next();
-  } catch (error: any) {
-    console.error("[Auth] Error:", error.message);
+  } catch {
+    console.warn("Socket authentication failed.");
     next(new Error("Authentication error: Invalid token"));
   }
 

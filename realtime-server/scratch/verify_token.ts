@@ -1,11 +1,15 @@
 import jwt from "jsonwebtoken";
 
-const token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoxLCJpYXQiOjE3Nzg4NDE4OTYsImV4cCI6MTc3OTQ0NjY5Nn0.EFAhtXr6HfkvAbd-LpPQLT19gxlcscbmzgePd0RZ4N0";
-const secret = process.env.JWT_SECRET || "neurality-jwt-secret";
+const token = process.env.JWT_TO_VERIFY;
+const secret = process.env.JWT_SECRET;
+
+if (!token || !secret) {
+  throw new Error("Set JWT_TO_VERIFY and JWT_SECRET before running this scratch verifier.");
+}
 
 try {
   const decoded = jwt.verify(token, secret);
-  console.log("Decoded:", decoded);
+  console.log("Token is valid.");
 } catch (e: any) {
   console.error("Failed to verify token:", e.message);
 }

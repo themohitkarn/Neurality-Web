@@ -1,6 +1,4 @@
 from datetime import datetime
-from sqlalchemy.dialects.postgresql import ARRAY
-
 from extensions import db
 from models.associations import reel_likes
 from utils.video_handler import build_video_url
@@ -25,7 +23,7 @@ class Reel(db.Model):
     views_count = db.Column(db.Integer, default=0, index=True)
     saves_count = db.Column(db.Integer, default=0)
     duration = db.Column(db.Float, nullable=True, default=15.0)
-    tags = db.Column(ARRAY(db.String), default=[])
+    tags = db.Column(db.JSON, default=list)
 
     author = db.relationship("User", back_populates="reels")
 

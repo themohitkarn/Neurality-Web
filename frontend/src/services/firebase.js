@@ -20,7 +20,6 @@ export const requestForToken = async () => {
       vapidKey: import.meta.env.VITE_FIREBASE_VAPID_KEY || "YOUR_PUBLIC_VAPID_KEY",
     });
     if (currentToken) {
-      console.log("FCM Token:", currentToken);
       // Send this token to backend to store it for the user
       return currentToken;
     } else {

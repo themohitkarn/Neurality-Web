@@ -3,13 +3,14 @@ import bcrypt
 import logging
 from datetime import datetime, timedelta
 import uuid
+from app.config import settings
 
 logger = logging.getLogger("fastapi-app")
 
 # Secure signing credentials
-JWT_SECRET_KEY = "neurality_realtime_super_secret_signing_key_2026"
+JWT_SECRET_KEY = settings.JWT_SECRET_KEY
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 30
+ACCESS_TOKEN_EXPIRE_MINUTES = 15
 REFRESH_TOKEN_EXPIRE_DAYS = 7
 
 def hash_password(password: str) -> str:

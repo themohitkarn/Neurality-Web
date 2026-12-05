@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
     "prisma:generate": "prisma generate"
@@ -31,9 +31,8 @@
     "pg": "^8.20.0",
     "redis": "^5.12.1",
     "socket.io": "^4.8.3",
-    "socket.io-redis": "^5.4.0",
     "uuid": "^14.0.0",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
@@ -43,7 +42,11 @@
     "@types/pg": "^8.20.0",
     "@types/socket.io": "^3.0.1",
     "prisma": "^7.8.0",
-    "ts-node-dev": "^2.0.0",
+    "tsx": "^4.20.6",
     "typescript": "^6.0.3"
+  },
+  "overrides": {
+    "debug": "^4.4.0",
+    "effect": "^3.22.1"
   }
 }

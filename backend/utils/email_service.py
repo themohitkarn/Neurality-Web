@@ -1,6 +1,7 @@
 import resend
 from flask import current_app
 import logging
+from html import escape
 
 logger = logging.getLogger(__name__)
 
@@ -13,8 +14,8 @@ def send_otp_email(to_email, otp, purpose="signup", device_info=None):
     enable_real_emails = current_app.config.get("ENABLE_REAL_EMAILS", True)
 
     if not enable_real_emails:
-        logger.info(f"[MOCK EMAIL] Not sending real email to {to_email}.")
-        return True
+        logger.warning("Email OTP delivery is disabled; refusing to accept or log the code.")
+        return False
 
     if not resend.api_key:
         logger.error("RESEND_API_KEY is not configured.")
@@ -33,12 +34,15 @@ def send_otp_email(to_email, otp, purpose="signup", device_info=None):
     # Device Info Table
     device_details_html = ""
     if device_info:
+        safe_ip = escape(str(device_info.get('ip', 'Unknown')))
+        safe_device = escape(str(device_info.get('device', 'Unknown')))
+        safe_location = escape(str(device_info.get('location', 'Unknown')))
         device_details_html = f"""
         <div style="background-color: #1a1a1a; padding: 12px; border-radius: 6px; margin-top: 15px; text-align: left; font-size: 13px; color: #aaaaaa;">
             <strong>Request Details:</strong><br/>
-            • IP Address: {device_info.get('ip', 'Unknown')}<br/>
-            • Device: {device_info.get('device', 'Unknown')}<br/>
-            • Location: {device_info.get('location', 'Unknown')}
+            • IP Address: {safe_ip}<br/>
+            • Device: {safe_device}<br/>
+            • Location: {safe_location}
         </div>
         """
 
@@ -98,8 +102,8 @@ def send_otp_email(to_email, otp, purpose="signup", device_info=None):
         })
         logger.info("OTP email sent successfully")
         return True
-    except Exception as exc:
-        logger.error(f"Failed to send OTP email: {exc}", exc_info=True)
+    except Exception:
+        logger.error("OTP email delivery failed.")
         return False
 
 # Backward compatibility alias

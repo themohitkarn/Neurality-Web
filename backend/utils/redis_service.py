@@ -1,9 +1,11 @@
 import json
 import logging
 import time
+import os
 from extensions import redis_client
 
 logger = logging.getLogger("neurality.redis")
+IS_PRODUCTION = os.getenv("ENVIRONMENT", "development").lower() == "production"
 
 class RedisService:
     _local_cache = {}          # Key -> (expire_timestamp, serialized_value)
@@ -18,6 +20,8 @@ class RedisService:
 
         if redis_client is None:
             cls._redis_active = False
+            if IS_PRODUCTION:
+                raise RuntimeError("Redis is required for production session and token security.")
             logger.warning("[REDIS] Redis client not configured. Falling back to local memory storage.")
             return False
 
@@ -28,7 +32,9 @@ class RedisService:
             logger.info("[REDIS] Successfully connected to high-performance Redis cache.")
         except Exception as e:
             cls._redis_active = False
-            logger.error(f"[REDIS] Connection failed: {e}. Gracefully falling back to local memory storage.")
+            if IS_PRODUCTION:
+                raise RuntimeError("Redis is unavailable; secure state cannot be checked.") from e
+            logger.error("[REDIS] Connection failed; using the development-only local fallback.")
         
         return cls._redis_active
 
@@ -46,7 +52,9 @@ class RedisService:
                     redis_client.set(key, serialized)
                 return True
             except Exception as e:
-                logger.error(f"[REDIS] Write failed for {key}: {e}. Storing in local backup.")
+                if IS_PRODUCTION:
+                    raise RuntimeError("Redis write failed; secure state was not persisted.") from e
+                logger.error("[REDIS] Write failed; using the development-only local fallback.")
                 # Keep active status True, but handle local fallback
         
         # Local Backup Fallback
@@ -66,7 +74,9 @@ class RedisService:
                     return json.loads(data)
                 return None
             except Exception as e:
-                logger.error(f"[REDIS] Read failed for {key}: {e}. Checking local backup.")
+                if IS_PRODUCTION:
+                    raise RuntimeError("Redis read failed; secure state cannot be verified.") from e
+                logger.error("[REDIS] Read failed; checking the development-only local fallback.")
         
         # Local Backup Fallback
         if key in cls._local_cache:
@@ -88,7 +98,9 @@ class RedisService:
                 redis_client.delete(key)
                 deleted = True
             except Exception as e:
-                logger.error(f"[REDIS] Delete failed for {key}: {e}")
+                if IS_PRODUCTION:
+                    raise RuntimeError("Redis delete failed; session revocation cannot be confirmed.") from e
+                logger.error("[REDIS] Delete failed.")
         
         if key in cls._local_cache:
             del cls._local_cache[key]
@@ -122,7 +134,9 @@ class RedisService:
                 active_count = results[2]
                 return active_count
             except Exception as e:
-                logger.error(f"[REDIS] Spam counter failed for {key}: {e}. Checking local backup.")
+                if IS_PRODUCTION:
+                    raise RuntimeError("Redis rate limit state is unavailable.") from e
+                logger.error("[REDIS] Spam counter failed; using the development-only local fallback.")
 
         # Local sliding window fallback
         if key not in cls._local_spam_counters:
@@ -146,7 +160,9 @@ class RedisService:
                 redis_client.zremrangebyscore(key, 0, now - window_seconds)
                 return redis_client.zcard(key)
             except Exception as e:
-                logger.error(f"[REDIS] Spam count query failed for {key}: {e}")
+                if IS_PRODUCTION:
+                    raise RuntimeError("Redis rate limit state is unavailable.") from e
+                logger.error("[REDIS] Spam count query failed.")
 
         # Local fallback
         if key in cls._local_spam_counters:

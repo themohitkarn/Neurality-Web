@@ -59,6 +59,22 @@ export default function ChatInput({
             rows={1}
             value={text}
             onChange={handleChange}
+            onFocus={() => {
+              const viewport = document.querySelector("meta[name=viewport]");
+              if (viewport) {
+                const content = viewport.getAttribute("content") || "";
+                if (!content.includes("maximum-scale")) {
+                  viewport.setAttribute("content", `${content}, maximum-scale=1`);
+                }
+              }
+            }}
+            onBlur={() => {
+              const viewport = document.querySelector("meta[name=viewport]");
+              if (viewport) {
+                const content = viewport.getAttribute("content") || "";
+                viewport.setAttribute("content", content.replace(/,\s*maximum-scale=1/, ""));
+              }
+            }}
             placeholder="Message..."
             className="flex-1 bg-transparent border-none focus:ring-0 text-[15px] py-2.5 text-white placeholder-white/30 resize-none max-h-[120px] leading-tight"
           />

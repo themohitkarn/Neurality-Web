@@ -8,6 +8,39 @@ export default function MediaViewer() {
 
   if (!activeMedia) return null;
 
+  const handleDownload = async () => {
+    if (!activeMedia?.url) return;
+    try {
+      const response = await fetch(activeMedia.url);
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = `neurality_media_${Date.now()}.${activeMedia.type === "video" ? "mp4" : "jpg"}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    } catch (e) {
+      window.open(activeMedia.url, "_blank");
+    }
+  };
+
+  const handleShare = async () => {
+    if (!activeMedia?.url) return;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: "Neurality Media",
+          url: activeMedia.url
+        });
+      } catch (e) {}
+    } else {
+      navigator.clipboard.writeText(activeMedia.url);
+      alert("Media link copied to clipboard!");
+    }
+  };
+
   return (
     <AnimatePresence>
       {activeMedia && (
@@ -41,10 +74,18 @@ export default function MediaViewer() {
             </div>
 
             <div className="flex items-center gap-2">
-              <button className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20 transition-all">
+              <button 
+                onClick={handleDownload}
+                className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20 transition-all"
+                title="Download Media"
+              >
                 <Download size={18} />
               </button>
-              <button className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20 transition-all">
+              <button 
+                onClick={handleShare}
+                className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center text-white hover:bg-white/20 transition-all"
+                title="Share Media Link"
+              >
                 <Share2 size={18} />
               </button>
             </div>

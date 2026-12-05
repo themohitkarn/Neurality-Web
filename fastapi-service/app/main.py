@@ -215,7 +215,7 @@ async def websocket_endpoint(websocket: WebSocket, token: str = None):
                     # Instant session revocation validation during pings!
                     session_still_active = await redis_manager.get_json(session_key)
                     if not session_still_active or session_still_active.get("status") != "active":
-                        logger.warning(f"Session revoked during active socket connection. Evicting user '{user_id}'...")
+                        logger.warning("Session revoked during active socket connection.")
                         await websocket.send_json({"error": "SESSION_REVOKED", "message": "Session was closed"})
                         break
                         
@@ -225,10 +225,10 @@ async def websocket_endpoint(websocket: WebSocket, token: str = None):
             except Exception:
                 pass
                 
-            logger.info(f"WebSocket message received from securely authenticated user '{user_id}': {data}")
+            logger.info("WebSocket message received.")
     except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected for user '{user_id}'")
+        logger.info("WebSocket disconnected.")
     except Exception as e:
-        logger.error(f"WebSocket error for user '{user_id}': {str(e)}")
+        logger.error("WebSocket request failed.")
     finally:
         ws_manager.disconnect(user_id, websocket)

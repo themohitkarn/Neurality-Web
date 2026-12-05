@@ -6,8 +6,10 @@ export default defineConfig({
   plugins: [react()],
   base: "/",
   server: {
-    port: 5173,
-  },
+  port: 5173,
+  strictPort: false,
+  host: true,
+},
   build: {
     outDir: "dist",
     assetsDir: "assets",
@@ -16,6 +18,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           vendor: ["react", "react-dom", "react-router-dom"],
+          ui: ["framer-motion", "lucide-react"],
           capacitor: ["@capacitor/core"],
         },
       },

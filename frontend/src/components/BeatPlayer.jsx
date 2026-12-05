@@ -273,14 +273,14 @@ export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddS
   return (
     <div
       ref={containerRef}
-      className="beat-container snap-start relative select-none w-full flex items-center justify-center bg-black overflow-hidden"
+      className="snap-start gpu-layer relative select-none w-full flex items-center justify-center bg-black overflow-hidden"
       onClick={handleTap}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
       onMouseDown={handleTouchStart}
       onMouseUp={handleTouchEnd}
       onMouseLeave={handleTouchEnd}
-      style={{ height: "100dvh" }}
+      style={{ height: "100dvh", scrollSnapStop: "always", touchAction: "pan-y" }}
     >
       {/* Video Container */}
       <div className="relative w-full h-full flex items-center justify-center bg-black">

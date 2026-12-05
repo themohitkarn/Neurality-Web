@@ -60,10 +60,12 @@ def create_story():
         
         story_dict = story.to_dict(current_user_id=g.current_user.id)
         handle_story_created(story_dict)
-    except Exception as exc:
+    except Exception:
         db.session.rollback()
         delete_image(image_path)
-        return jsonify({"message": f"Unable to create story: {exc}"}), 500
+        from flask import current_app
+        current_app.logger.error("Story creation failed due to an internal error.")
+        return jsonify({"message": "Unable to create story. Please try again."}), 500
 
     return jsonify({"message": "Story uploaded successfully.", "story": story.to_dict(current_user_id=g.current_user.id)}), 201
 
@@ -169,3 +171,43 @@ def delete_story(story_id):
     db.session.commit()
     
     return jsonify({"message": "Story deleted."})
+
+
+@story_bp.get("/<int:story_id>/viewers")
+@token_required
+def get_story_viewers(story_id):
+    story = db.session.get(Story, story_id)
+    if not story:
+        return jsonify({"message": "Story not found."}), 404
+
+    if story.user_id != g.current_user.id:
+        return jsonify({"message": "Only the story author can view story analytics."}), 403
+
+    from sqlalchemy.orm import joinedload
+    viewers_list = (
+        StorySeen.query.options(joinedload(StorySeen.story))
+        .filter_by(story_id=story_id)
+        .order_by(StorySeen.created_at.desc())
+        .all()
+    )
+
+    reactions_map = {r.user_id: r.emoji for r in story.reactions}
+
+    viewers_data = []
+    from models.user import User
+    for v in viewers_list:
+        user = db.session.get(User, v.user_id)
+        if user:
+            viewers_data.append({
+                "id": user.id,
+                "username": user.username,
+                "profile_pic": user.to_dict().get("profile_pic"),
+                "viewed_at": v.created_at.isoformat() if v.created_at else None,
+                "reaction": reactions_map.get(user.id)
+            })
+
+    return jsonify({
+        "story_id": story_id,
+        "views_count": len(viewers_data),
+        "viewers": viewers_data
+    })

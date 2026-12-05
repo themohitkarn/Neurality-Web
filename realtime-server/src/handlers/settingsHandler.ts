@@ -20,8 +20,7 @@ export const registerSettingsHandler = (io: Server, socket: AuthenticatedSocket)
       if (key === "theme_id") {
         dbKey = "theme_color";
       }
-
-      const validDbKeys = ["theme_color", "is_muted", "read_receipts_enabled", "typing_indicators_enabled"];
+      const validDbKeys = ["theme_color", "is_muted", "read_receipts_enabled", "typing_indicators_enabled", "nickname_peer"];
       
       if (validDbKeys.includes(dbKey)) {
         const updateData: any = { [dbKey]: value };
@@ -60,7 +59,9 @@ export const registerSettingsHandler = (io: Server, socket: AuthenticatedSocket)
       socket.emit("success", { message: "Settings updated" });
     } catch (err) {
       console.error("Settings update error:", err);
+      // Prisma client error might occur if server hasn't restarted
       socket.emit("error", { message: "Failed to update settings" });
     }
   });
+  console.log("Settings handler registered. Prisma client loaded.");
 };

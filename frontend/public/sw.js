@@ -1,5 +1,7 @@
-const CACHE_VERSION = "v2-" + new Date().getTime();
-const CACHE_NAME = `neurality-cache-${CACHE_VERSION}`;
+const CACHE_VERSION = "v3-golden-glass";
+const STATIC_CACHE = `neurality-static-${CACHE_VERSION}`;
+const RUNTIME_CACHE = `neurality-runtime-${CACHE_VERSION}`;
+const MEDIA_CACHE = `neurality-media-${CACHE_VERSION}`;
 const OFFLINE_URL = "/index.html";
 
 const ASSETS_TO_CACHE = [
@@ -7,82 +9,110 @@ const ASSETS_TO_CACHE = [
   "/index.html",
   "/manifest.json",
   "/icon-192.png",
-  "/icon-512.png"
+  "/icon-512.png",
 ];
 
-// Install Event - Pre-cache essential assets
+const API_PATTERNS = ["/api/", "socket.io", "/sockjs-node"];
+
+const isApiRequest = (url) => API_PATTERNS.some((pattern) => url.includes(pattern));
+
+const isCacheableResponse = (response) =>
+  response && (response.ok || response.type === "opaque");
+
+const putSafe = async (cacheName, request, response) => {
+  if (!isCacheableResponse(response)) return;
+
+  const contentType = response.headers.get("content-type") || "";
+  const pathname = new URL(request.url).pathname;
+  const isJsRequest = pathname.endsWith(".js");
+  const isCssRequest = pathname.endsWith(".css");
+
+  if (isJsRequest && contentType && !contentType.includes("javascript")) return;
+  if (isCssRequest && contentType && !contentType.includes("css")) return;
+
+  const cache = await caches.open(cacheName);
+  await cache.put(request, response.clone());
+};
+
+const staleWhileRevalidate = async (event, cacheName) => {
+  const cached = await caches.match(event.request);
+  const networkPromise = fetch(event.request)
+    .then(async (response) => {
+      await putSafe(cacheName, event.request, response);
+      return response;
+    })
+    .catch(() => cached);
+
+  return cached || networkPromise;
+};
+
+const cacheFirst = async (event, cacheName) => {
+  const cached = await caches.match(event.request);
+  if (cached) return cached;
+
+  const response = await fetch(event.request);
+  await putSafe(cacheName, event.request, response);
+  return response;
+};
+
+const networkFirst = async (event, cacheName) => {
+  try {
+    const response = await fetch(event.request);
+    await putSafe(cacheName, event.request, response);
+    return response;
+  } catch (_) {
+    const cached = await caches.match(event.request);
+    if (cached) return cached;
+    if (event.request.mode === "navigate") return caches.match(OFFLINE_URL);
+    return Response.error();
+  }
+};
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(ASSETS_TO_CACHE);
-    })
+    caches.open(STATIC_CACHE).then((cache) => cache.addAll(ASSETS_TO_CACHE)),
   );
   self.skipWaiting();
 });
 
-// Activate Event - Clean up old caches
 self.addEventListener("activate", (event) => {
+  const currentCaches = new Set([STATIC_CACHE, RUNTIME_CACHE, MEDIA_CACHE]);
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames.map((cache) => {
-          if (cache !== CACHE_NAME) {
-            return caches.delete(cache);
+    caches.keys().then((cacheNames) =>
+      Promise.all(
+        cacheNames.map((cacheName) => {
+          if (!currentCaches.has(cacheName)) {
+            return caches.delete(cacheName);
           }
-        })
-      );
-    })
+          return undefined;
+        }),
+      ),
+    ),
   );
   self.clients.claim();
 });
 
-// Fetch Event - Network first falling back to cache
 self.addEventListener("fetch", (event) => {
-  // Only handle GET requests and exclude dynamic API calls/Socket requests
-  if (
-    event.request.method !== "GET" ||
-    event.request.url.includes("/api/") ||
-    event.request.url.includes("socket.io")
-  ) {
+  if (event.request.method !== "GET" || isApiRequest(event.request.url)) {
     return;
   }
 
-  event.respondWith(
-    fetch(event.request)
-      .then((response) => {
-        // Validation for MIME type and successful response
-        if (response.status === 200 && response.type === "basic") {
-          const contentType = response.headers.get("content-type");
-          
-          // CRITICAL: Reject caching HTML for JS/CSS requests (Vercel SPA fallback bug)
-          const isJsRequest = event.request.url.match(/\.js$/i);
-          const isCssRequest = event.request.url.match(/\.css$/i);
-          
-          if (isJsRequest && contentType && !contentType.includes("javascript")) {
-             return response; // Do not cache
-          }
-          if (isCssRequest && contentType && !contentType.includes("css")) {
-             return response; // Do not cache
-          }
+  const { request } = event;
 
-          const responseToCache = response.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, responseToCache);
-          });
-        }
-        return response;
-      })
-      .catch(() => {
-        // Offline fallback
-        return caches.match(event.request).then((cachedResponse) => {
-          if (cachedResponse) {
-            return cachedResponse;
-          }
-          // If seeking the main page offline, serve standard index.html
-          if (event.request.mode === "navigate") {
-            return caches.match(OFFLINE_URL);
-          }
-        });
-      })
-  );
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirst(event, RUNTIME_CACHE));
+    return;
+  }
+
+  if (["script", "style", "worker", "manifest"].includes(request.destination)) {
+    event.respondWith(staleWhileRevalidate(event, STATIC_CACHE));
+    return;
+  }
+
+  if (["image", "font"].includes(request.destination)) {
+    event.respondWith(cacheFirst(event, MEDIA_CACHE));
+    return;
+  }
+
+  event.respondWith(networkFirst(event, RUNTIME_CACHE));
 });

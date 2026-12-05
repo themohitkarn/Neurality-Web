@@ -6,11 +6,16 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 class Config:
+    ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
     _secret = os.getenv("SECRET_KEY")
     if not _secret:
         raise RuntimeError("SECRET_KEY is missing in environment variables")
     SECRET_KEY = _secret
-    JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", SECRET_KEY)
+    JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY")
+    if not JWT_SECRET_KEY:
+        raise RuntimeError("JWT_SECRET_KEY is missing in environment variables")
+    if ENVIRONMENT == "production" and (len(SECRET_KEY) < 32 or len(JWT_SECRET_KEY) < 32):
+        raise RuntimeError("Production SECRET_KEY and JWT_SECRET_KEY must each contain at least 32 characters")
 
     _db_url = os.getenv("DATABASE_URL")
     if not _db_url:
@@ -23,6 +28,8 @@ class Config:
         "pool_recycle": 300,
     }
     MAX_CONTENT_LENGTH = int(os.getenv("MAX_CONTENT_LENGTH_MB", "150")) * 1024 * 1024
+    PORT = int(os.getenv("PORT", "5000"))
+    TRUSTED_PROXY_HOPS = max(0, int(os.getenv("TRUSTED_PROXY_HOPS", "1")))
     JWT_EXPIRES_IN_DAYS = int(os.getenv("JWT_EXPIRES_IN_DAYS", "7"))
 
     _cors = os.getenv("CORS_ORIGINS")

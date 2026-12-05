@@ -6,8 +6,11 @@ if (!redisUrl) {
   throw new Error("REDIS_URL is missing in environment variables");
 }
 
-const redis = new Redis(redisUrl);
+const redis = new Redis(redisUrl, {
+  maxRetriesPerRequest: null,
+  enableOfflineQueue: true,
+});
 
-redis.on("error", (err) => console.error("Redis Client Error", err));
+redis.on("error", (err) => console.error("Redis Client Error:", err.message));
 
 export default redis;

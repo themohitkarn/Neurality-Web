@@ -5,6 +5,12 @@ export default {
   theme: {
     extend: {
       colors: {
+        bg: {
+          DEFAULT: "var(--bg)",
+          elevated: "var(--bg-elevated)",
+          card: "var(--bg-card)",
+          amoled: "var(--bg-amoled)",
+        },
         surface: {
           DEFAULT: "rgba(255,255,255,0.06)",
           50: "#fafafa",
@@ -33,6 +39,9 @@ export default {
           800: "var(--accent)",
           900: "var(--accent)",
         },
+        ink: "var(--text-primary)",
+        muted: "var(--text-muted)",
+        line: "var(--line)",
       },
       fontFamily: {
         sans: ["'Inter'", "system-ui", "-apple-system", "sans-serif"],

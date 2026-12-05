@@ -27,7 +27,7 @@ export default function ReelCard({ reel, onToggleLike, onAddStory, autoplayEnabl
   return (
     <article
       ref={containerRef}
-      className="relative h-full w-full mx-auto snap-start overflow-hidden bg-black flex items-center justify-center"
+      className="relative h-full w-full mx-auto snap-start snap-always overflow-hidden bg-black flex items-center justify-center"
     >
       <video
         ref={videoRef}

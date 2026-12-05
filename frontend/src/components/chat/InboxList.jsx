@@ -2,6 +2,7 @@ import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Avatar from "../Avatar";
 import { Check, CheckCheck, Camera, Mic, Image as ImageIcon } from "lucide-react";
+import EmptyState from "../EmptyState";
 
 export default function InboxList({ contacts, selectedId, onSelect, currentUser, onlineUsers }) {
   
@@ -116,6 +117,11 @@ export default function InboxList({ contacts, selectedId, onSelect, currentUser,
           );
         })}
       </AnimatePresence>
+      {contacts.length === 0 && (
+        <div className="mt-20 px-4">
+          <EmptyState title="No recent chats" description="Start a conversation by searching for users or accepting requests." />
+        </div>
+      )}
     </div>
   );
 }

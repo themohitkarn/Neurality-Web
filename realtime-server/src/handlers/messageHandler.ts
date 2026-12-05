@@ -42,7 +42,7 @@ export const registerMessageHandler = (io: Server, socket: AuthenticatedSocket) 
     tempId?: string;
   }, ack?: (response: any) => void) => {
     try {
-      console.log("[CommSDK] MESSAGE_RECEIVED", { userId, data });
+      console.log("[CommSDK] Message event received.");
 
       // Wrap the database operation in a 10s timeout
       const processMessage = async () => {
@@ -221,6 +221,41 @@ export const registerMessageHandler = (io: Server, socket: AuthenticatedSocket) 
       } else {
         // Fallback for older clients that don't pass an ack
         socket.emit("error", { message: error.message || "Failed to send message" });
+      }
+    }
+  });
+
+  // 2b. Rapid Sticker Deployment
+  socket.on("chat message", async (data: { type: string; file: string; roomId: string }, ack?: (res: any) => void) => {
+    if (data.type === 'sticker' && data.roomId) {
+      try {
+        const message = await prisma.messages.create({
+          data: {
+            conversation_id: data.roomId,
+            sender_id: userId,
+            content: data.file,
+            type: 'sticker'
+          },
+          include: {
+            sender: { select: { id: true, username: true, profile_pic: true } }
+          }
+        });
+
+        await prisma.conversations.update({
+          where: { id: data.roomId },
+          data: { updated_at: new Date() }
+        });
+
+        io.to(`conversation:${data.roomId}`).emit("message:received", {
+          ...message,
+          is_mine: false
+        });
+        socket.emit("message:sent", { ...message, is_mine: true });
+        
+        if (ack) ack({ success: true, message: { ...message, is_mine: true } });
+      } catch (err) {
+        console.error("Sticker deployment error:", err);
+        if (ack) ack({ success: false, error: "Failed to send sticker" });
       }
     }
   });

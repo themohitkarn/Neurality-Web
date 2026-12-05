@@ -17,8 +17,8 @@ def init_firebase():
             cred = credentials.Certificate(SERVICE_ACCOUNT_PATH)
             firebase_admin.initialize_app(cred)
         return True
-    except Exception as e:
-        print(f"Error initializing Firebase: {e}")
+    except Exception:
+        print("Firebase initialization failed.")
         return False
 
 def send_push_notification(token, title, body, data=None, image=None):
@@ -39,10 +39,9 @@ def send_push_notification(token, title, body, data=None, image=None):
             token=token,
         )
         response = messaging.send(message)
-        print(f"Successfully sent message: {response}")
         return True
-    except Exception as e:
-        print(f"Error sending push notification: {e}")
+    except Exception:
+        print("Push notification delivery failed.")
         return False
 
 def notify_new_message(sender, receiver, message):

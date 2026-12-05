@@ -1,6 +1,6 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { Check, CheckCheck, Loader2, Play, Pause } from "lucide-react";
+import { Check, CheckCheck, Loader2, Play, Pause, Clock } from "lucide-react";
 import SharedContentCard from "../SharedContentCard";
 import VoiceMessage from "./VoiceMessage";
 import { useMedia } from "../../context/MediaContext";
@@ -73,17 +73,17 @@ export default function MessageBubble({
           </div>
         )}
 
-        {/* The Message Bubble */}
         <div className={`
           relative px-4 py-2.5 text-[15px] leading-relaxed shadow-sm transition-all duration-500
           ${isMe ? '' : 'text-zinc-100'}
           ${bubbleRadius}
           ${message.type === 'image' ? 'p-1' : ''}
+          ${message.type === 'sticker' ? 'bg-transparent shadow-none !p-0' : ''}
         `}
         style={{
-          background: isMe ? 'var(--chat-gradient)' : 'var(--chat-bubble-bg)',
+          background: message.type === 'sticker' ? 'transparent' : isMe ? 'var(--chat-gradient)' : 'var(--chat-bubble-bg)',
           color: isMe ? 'white' : 'var(--chat-text)',
-          boxShadow: isMe ? '0 4px 15px -3px var(--chat-accent-opaque)' : 'none'
+          boxShadow: message.type === 'sticker' ? 'none' : isMe ? '0 4px 15px -3px var(--chat-accent-opaque)' : 'none'
         }}>
           {message.type === "image" ? (
             <div 
@@ -97,6 +97,12 @@ export default function MessageBubble({
             </div>
           ) : message.type === "voice" ? (
             <VoiceMessage url={message.content} isMe={isMe} />
+          ) : message.type === "sticker" ? (
+            message.content.startsWith("data:image") || message.content.startsWith("http") ? (
+              <img src={message.content} className="max-w-[180px] max-h-[180px] object-contain drop-shadow-2xl cursor-pointer hover:scale-105 transition-transform" alt="Sticker" onClick={() => openMedia(message.content, 'image', { username: isMe ? 'You' : 'Neural Signal' })} />
+            ) : (
+              <div className="text-[80px] drop-shadow-2xl leading-none select-none">{message.content}</div>
+            )
           ) : message.type?.startsWith("shared_") ? (
             <SharedContentCard type={message.type} data={message.content} />
           ) : (

@@ -61,7 +61,7 @@ async def register(payload: UserRegister, db: AsyncSession = Depends(get_db)):
         db.add(new_user)
         await db.commit()
         await db.refresh(new_user)
-        logger.info(f"Successfully registered new user: '{payload.username}' (ID: {new_user.id})")
+        logger.info("User registration completed.")
         return {"message": "User registered successfully", "user_id": new_user.id}
     except Exception as e:
         logger.error(f"Error during user registration: {str(e)}")
@@ -85,7 +85,7 @@ async def login(payload: UserLogin, db: AsyncSession = Depends(get_db)):
     
     if not user or not verify_password(payload.password, user.password_hash):
         # Throttle / rate limit auth failures in real production
-        logger.warning(f"Failed authentication attempt for username: '{payload.username}'")
+        logger.warning("Authentication attempt failed.")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password"
@@ -115,7 +115,7 @@ async def login(payload: UserLogin, db: AsyncSession = Depends(get_db)):
     }
     await redis_manager.set_json(session_key, session_data, ttl=604800) # 7 Days
     
-    logger.info(f"User '{user.username}' successfully logged in. Session established: {session_id}")
+    logger.info("Authentication succeeded.")
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,

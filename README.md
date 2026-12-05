@@ -1,12 +1,12 @@
 # Neurality
 
-Neurality is a full-stack social media platform inspired by Instagram, built with React + Vite + Tailwind on the frontend and Flask + SQLAlchemy + MySQL on the backend.
+Neurality is a social platform with a React + Vite frontend, a Flask + SQLAlchemy API, a Node.js realtime service, and a separate FastAPI service.
 
 ## Stack
 
 - Frontend: React, Vite, Tailwind CSS, Axios, React Router
 - Backend: Flask, Flask-SQLAlchemy, Flask-Bcrypt, JWT, Flask-CORS
-- Database: MySQL via SQLAlchemy ORM
+- Database: PostgreSQL via SQLAlchemy ORM (the realtime and FastAPI services also use PostgreSQL)
 - Storage: Local filesystem under `backend/static/uploads`
 
 ## Features
@@ -38,8 +38,9 @@ README.md
 
 ## Backend Setup
 
-1. Create a MySQL database named `neurality`.
-2. Copy `backend/.env.example` to `backend/.env` and update credentials if needed.
+1. Create a PostgreSQL database named `neurality`.
+2. Copy `backend/.env.example` to `backend/.env` and set `DATABASE_URL`, `SECRET_KEY`, `JWT_SECRET_KEY`, and `CORS_ORIGINS`.
+   Use distinct random signing secrets of at least 32 characters in production. Set `ENVIRONMENT=production` and configure `REDIS_URL` on the host.
 3. Install dependencies:
 
 ```bash
@@ -65,7 +66,7 @@ Required backend extras for the new features:
 
 ## Frontend Setup
 
-1. Copy `frontend/.env.example` to `frontend/.env` if you want to override the API URL.
+1. Copy `frontend/.env.example` to `frontend/.env` and set the service URLs and Firebase public client settings you use.
 2. Install dependencies:
 
 ```bash
@@ -90,11 +91,7 @@ cd backend
 python seed.py
 ```
 
-Demo login after seeding:
-
-- `santa@neurality.dev / northpole123`
-- `ginger@neurality.dev / cookies123`
-- `blitzen@neurality.dev / reindeer123`
+For local sample data, set `SEED_DEMO_PASSWORD` to a random password of at least 12 characters before running the seed script. The seed script refuses to run in production.
 
 ## API Endpoints
 

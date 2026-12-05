@@ -837,6 +837,7 @@ model chat_settings {
   typing_indicators_enabled Boolean  @default(true)
   is_muted                  Boolean  @default(false)
   theme_color               String?
+  nickname_peer             String?
   updated_at                DateTime @default(now()) @updatedAt
 
   user         users         @relation("chat_user", fields: [user_id], references: [id], onDelete: Cascade)

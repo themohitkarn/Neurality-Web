@@ -72,6 +72,28 @@ def save_uploaded_image(file_storage: FileStorage, category="posts"):
     target_folder.mkdir(parents=True, exist_ok=True)
 
     extension = filename.rsplit(".", 1)[1].lower()
+    if category == "avatars" and (is_video or is_audio):
+        raise ValueError("Profile photos must be an image.")
+
+    # Check the uploaded part itself against a category-specific size before writing it to disk.
+    stream = file_storage.stream
+    stream.seek(0, 2)
+    upload_size = stream.tell()
+    stream.seek(0)
+    if category == "avatars":
+        max_size = 5 * 1024 * 1024
+    elif is_video:
+        max_size = int(current_app.config.get("MAX_VIDEO_UPLOAD_MB", 150)) * 1024 * 1024
+    else:
+        max_size = 15 * 1024 * 1024
+    if upload_size > max_size:
+        raise ValueError("This file exceeds the upload size limit.")
+
+    if not is_video and not is_audio:
+        extension_types = {"jpg": "jpeg", "jpeg": "jpeg", "png": "png", "gif": "gif", "webp": "webp"}
+        if extension_types.get(extension) != detected_type:
+            raise ValueError("The file extension does not match the image format.")
+
     generated_name = f"{uuid4().hex}.{extension}"
     destination = target_folder / generated_name
     file_storage.save(destination)
@@ -93,6 +115,13 @@ def build_media_url(relative_path):
         return None
 
     normalized_path = relative_path.replace("\\", "/")
+
+    # Auto-optimize Cloudinary assets (f_auto: WebP/AVIF, q_auto: smart compression, dpr_auto: retina display support)
+    if normalized_path.startswith("http"):
+        if "res.cloudinary.com" in normalized_path and "/upload/" in normalized_path and "/f_auto,q_auto/" not in normalized_path:
+            normalized_path = normalized_path.replace("/upload/", "/upload/f_auto,q_auto,dpr_auto/")
+        return normalized_path
+
     if has_request_context():
         return url_for("static", filename=f"uploads/{normalized_path}", _external=True)
 

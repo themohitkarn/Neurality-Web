@@ -15,6 +15,7 @@ bcrypt = Bcrypt()
 cors = CORS()
 
 REDIS_URL = os.environ.get("REDIS_URL")
+IS_PRODUCTION = os.getenv("ENVIRONMENT", "development").lower() == "production"
 
 # ── Validate Redis is actually reachable before using it ──
 _redis_available = False
@@ -23,10 +24,14 @@ if REDIS_URL:
         _test = redis.from_url(REDIS_URL, socket_connect_timeout=3)
         _test.ping()
         _redis_available = True
-        print(f"[Neurality] Redis connected: {REDIS_URL[:30]}...")
+        print("[Neurality] Redis connected.")
     except Exception as e:
-        print(f"[Neurality] Redis unavailable ({e}), falling back to in-memory storage")
+        print("[Neurality] Redis is unavailable.")
+        if IS_PRODUCTION:
+            raise RuntimeError("Redis is required in production for shared rate limits and session security.") from e
         _redis_available = False
+elif IS_PRODUCTION:
+    raise RuntimeError("REDIS_URL is required in production for shared rate limits and session security.")
 
 # ── Rate Limiter (in-memory fallback if no Redis) ──
 limiter_kwargs = {
@@ -43,7 +48,7 @@ redis_client = redis.from_url(REDIS_URL) if _redis_available else None
 
 # ── Socket.IO ──
 socket_kwargs = {
-    "cors_allowed_origins": "*",
+    "cors_allowed_origins": [],
     "manage_session": False,
     "async_mode": "threading"
 }

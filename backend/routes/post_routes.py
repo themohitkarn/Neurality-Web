@@ -89,11 +89,13 @@ def create_post():
                 db.session.add(carousel_img)
 
         db.session.commit()
-    except Exception as exc:
+    except Exception:
         db.session.rollback()
         for p in saved_paths:
             delete_image(p)
-        return jsonify({"message": f"Unable to create post: {exc}"}), 500
+        from flask import current_app
+        current_app.logger.error("Post creation failed due to an internal error.")
+        return jsonify({"message": "Unable to create post. Please try again."}), 500
 
     return jsonify({"message": "Post created successfully.", "post": post.to_dict(g.current_user.id)}), 201
 
@@ -101,10 +103,20 @@ def create_post():
 @post_bp.get("/feed")
 @token_required
 def get_feed():
+    from utils.redis_service import RedisService
+    cursor = request.args.get("cursor")
     page = max(int(request.args.get("page", 1)), 1)
     per_page = min(max(int(request.args.get("per_page", 10)), 1), 20)
 
-    following_ids = [user.id for user in g.current_user.following.all()]
+    # 1. Try Redis Feed Cache for page 1 without cursor
+    cache_key = f"neurality:feed:{g.current_user.id}:{cursor or page}"
+    if not cursor and page == 1:
+        cached_feed = RedisService.get(cache_key)
+        if cached_feed:
+            return jsonify(cached_feed)
+
+    from models.associations import followers as followers_table
+    following_ids = [r[0] for r in db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id).all()]
     feed_user_ids = following_ids + [g.current_user.id]
 
     # Filter out blocked/blocking users and hidden posts
@@ -121,12 +133,10 @@ def get_feed():
         query = query.filter(~Post.id.in_(hidden_post_ids))
 
     if feed_user_ids:
-        # Keep feed limited to following and self, but exclude blocked/hidden
         query_filtered = query.filter(Post.user_id.in_(feed_user_ids))
-        if query_filtered.count() > 0:
+        if db.session.query(query_filtered.exists()).scalar():
             query = query_filtered
         else:
-            # Fallback to general public feed
             query = query.join(User, Post.user_id == User.id).filter(
                 or_(User.is_private.is_(False), User.id.in_(feed_user_ids))
             )
@@ -143,17 +153,36 @@ def get_feed():
         if hidden_post_ids:
             query = query.filter(~Post.id.in_(hidden_post_ids))
 
-    pagination = query.order_by(Post.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
+    # 2. Support Cursor-Based Pagination (Post.created_at < cursor_date) to eliminate OFFSET penalty
+    if cursor:
+        try:
+            from datetime import datetime
+            cursor_dt = datetime.fromisoformat(cursor)
+            query = query.filter(Post.created_at < cursor_dt)
+        except Exception:
+            pass
 
-    return jsonify(
-        {
-            "posts": [post.to_dict(current_user_id=g.current_user.id) for post in pagination.items],
-            "page": page,
-            "per_page": per_page,
-            "total": pagination.total,
-            "has_next": pagination.has_next,
-        }
-    )
+    from sqlalchemy.orm import joinedload
+    query = query.options(joinedload(Post.author))
+
+    pagination = query.order_by(Post.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
+    items = pagination.items
+
+    next_cursor = items[-1].created_at.isoformat() if items else None
+    response_data = {
+        "posts": [post.to_dict(current_user_id=g.current_user.id) for post in items],
+        "page": page,
+        "per_page": per_page,
+        "total": pagination.total,
+        "has_next": pagination.has_next,
+        "next_cursor": next_cursor
+    }
+
+    # Cache page 1 feed in Redis for 60 seconds
+    if not cursor and page == 1:
+        RedisService.set(cache_key, response_data, ttl=60)
+
+    return jsonify(response_data)
 
 
 @post_bp.post("/like/<int:post_id>")
@@ -273,4 +302,24 @@ def delete_post(post_id):
     except Exception as e:
         db.session.rollback()
         return jsonify({"message": f"Delete failed: {str(e)}"}), 500
+
+
+@post_bp.post("/save/<int:post_id>")
+@token_required
+def toggle_save_post(post_id):
+    from models.social import SavedPost
+    post = db.session.get(Post, post_id)
+    if not post:
+        return jsonify({"message": "Post not found."}), 404
+
+    existing = SavedPost.query.filter_by(user_id=g.current_user.id, post_id=post_id).first()
+    if existing:
+        db.session.delete(existing)
+        db.session.commit()
+        return jsonify({"message": "Post unsaved.", "saved": False})
+    else:
+        saved = SavedPost(user_id=g.current_user.id, post_id=post_id)
+        db.session.add(saved)
+        db.session.commit()
+        return jsonify({"message": "Post saved.", "saved": True})
 

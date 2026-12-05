@@ -19,4 +19,4 @@ RUN mkdir -p static/uploads/avatars static/uploads/posts static/uploads/stories 
 
 EXPOSE 5000
 
-CMD ["gunicorn", "--worker-class", "gthread", "--threads", "4", "-w", "1", "--bind", "0.0.0.0:5000", "app:app"]
+CMD ["sh", "-c", "exec gunicorn --worker-class gthread --threads 4 -w 1 --bind 0.0.0.0:${PORT:-5000} app:app"]

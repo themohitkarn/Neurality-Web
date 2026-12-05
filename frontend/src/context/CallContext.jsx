@@ -32,6 +32,19 @@ export function CallProvider({ children }) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
+    if (navigator.audioSession) {
+      try {
+        navigator.audioSession.type = 'playback';
+        setTimeout(() => {
+          if (navigator.audioSession) {
+            navigator.audioSession.type = 'auto';
+            console.log("[CallContext] iOS CoreAudio routing matrix reset successfully.");
+          }
+        }, 100);
+      } catch (err) {
+        console.warn("[CallContext] iOS Audio Session teardown error:", err);
+      }
+    }
   }, []);
 
   const webrtc = useWebRTC(socket, user, activeCall, onCallEnded);
@@ -108,6 +121,14 @@ export function CallProvider({ children }) {
     const targetId = target.id;
     setActiveCall({ from_user: target, type, isIncoming: false });
     setIsCallInterfaceOpen(true);
+    if (navigator.audioSession) {
+      try {
+        navigator.audioSession.type = 'play-and-record';
+        console.log("[CallContext] iOS Web Audio Session type set to play-and-record");
+      } catch (err) {
+        console.warn("[CallContext] iOS Audio Session setup error:", err);
+      }
+    }
     webrtc.startCall(targetId, type);
     playSound(SOUNDS.DIALING);
   }, [isConnected, webrtc]);
@@ -116,6 +137,14 @@ export function CallProvider({ children }) {
     if (activeCall) {
       stopSounds();
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      if (navigator.audioSession) {
+        try {
+          navigator.audioSession.type = 'play-and-record';
+          console.log("[CallContext] iOS Web Audio Session type set to play-and-record");
+        } catch (err) {
+          console.warn("[CallContext] iOS Audio Session setup error:", err);
+        }
+      }
       webrtc.acceptCall(activeCall.from_user.id, activeCall.offer, activeCall.type);
     }
   }, [activeCall, webrtc]);

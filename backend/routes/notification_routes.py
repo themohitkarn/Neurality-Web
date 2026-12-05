@@ -34,8 +34,10 @@ def get_notifications():
 
     unread_count = Notification.query.filter_by(user_id=g.current_user.id, is_read=False).count()
 
+    from sqlalchemy.orm import joinedload
     pagination = (
         Notification.query
+        .options(joinedload(Notification.actor))
         .filter_by(user_id=g.current_user.id)
         .order_by(Notification.created_at.desc())
         .paginate(page=page, per_page=per_page, error_out=False)

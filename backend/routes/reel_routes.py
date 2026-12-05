@@ -167,7 +167,8 @@ def get_reel_feed():
     page = max(int(request.args.get("page", 1)), 1)
     per_page = min(max(int(request.args.get("per_page", 6)), 1), 12)
 
-    following_ids = [user.id for user in g.current_user.following.all()]
+    from models.associations import followers as followers_table
+    following_ids = [r[0] for r in db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id).all()]
     feed_user_ids = following_ids + [g.current_user.id]
 
     # Filter out blocked/blocking users and hidden reels
@@ -186,7 +187,7 @@ def get_reel_feed():
     if feed_user_ids:
         # Keep feed limited to following and self, but exclude blocked/hidden
         query_filtered = query.filter(Reel.user_id.in_(feed_user_ids))
-        if query_filtered.count() > 0:
+        if db.session.query(query_filtered.exists()).scalar():
             query = query_filtered
         else:
             # Fallback to general public feed
@@ -205,6 +206,9 @@ def get_reel_feed():
             query = query.filter(~Reel.user_id.in_(exclude_user_ids))
         if hidden_reel_ids:
             query = query.filter(~Reel.id.in_(hidden_reel_ids))
+
+    from sqlalchemy.orm import joinedload
+    query = query.options(joinedload(Reel.author))
 
     pagination = query.order_by(Reel.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
 

@@ -46,7 +46,8 @@ def get_saved_posts():
     )
 
     posts = [sp.post.to_dict(current_user_id=g.current_user.id) for sp in pagination.items if sp.post]
-    return jsonify({"posts": posts, "page": page, "has_next": pagination.has_next})
+    reels = [sp.reel.to_dict(current_user_id=g.current_user.id) for sp in pagination.items if sp.reel]
+    return jsonify({"posts": posts, "reels": reels, "page": page, "has_next": pagination.has_next})
 
 
 # ─── Pin Posts ───

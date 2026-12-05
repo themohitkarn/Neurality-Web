@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import func, or_
@@ -91,19 +92,36 @@ def search_users():
             blocked_ids.add(b.blocked_id)
         blocked_ids.discard(viewer.id)
 
-    query_obj = User.query.filter(
-        or_(
-            func.lower(User.username).like(f"%{query.lower()}%"),
-            func.lower(func.coalesce(User.full_name, "")).like(f"%{query.lower()}%"),
+    q_lower = query.lower()
+    # Fast indexed prefix search first, fallback to contains search
+    users = (
+        User.query.filter(
+            or_(
+                func.lower(User.username).like(f"{q_lower}%"),
+                func.lower(func.coalesce(User.full_name, "")).like(f"{q_lower}%"),
+            )
         )
     )
-    
     if blocked_ids:
-        query_obj = query_obj.filter(~User.id.in_(blocked_ids))
+        users = users.filter(~User.id.in_(blocked_ids))
 
-    users = query_obj.order_by(User.username.asc()).limit(8).all()
-    
-    return jsonify({"users": [user.to_dict(viewer_id=viewer_id, include_email=False) for user in users]})
+    results = users.order_by(User.username.asc()).limit(8).all()
+
+    # If prefix search yielded fewer than 4 results, complement with substring search
+    if len(results) < 4:
+        found_ids = {u.id for u in results}
+        sub_users = User.query.filter(
+            or_(
+                func.lower(User.username).like(f"%{q_lower}%"),
+                func.lower(func.coalesce(User.full_name, "")).like(f"%{q_lower}%"),
+            ),
+            ~User.id.in_(found_ids)
+        )
+        if blocked_ids:
+            sub_users = sub_users.filter(~User.id.in_(blocked_ids))
+        results.extend(sub_users.order_by(User.username.asc()).limit(8 - len(results)).all())
+
+    return jsonify({"users": [user.to_dict(viewer_id=viewer_id, include_email=False) for user in results]})
 
 
 @user_bp.get("/<int:user_id>")
@@ -126,7 +144,11 @@ def get_user_profile(user_id):
         if is_blocked_by_viewer or is_blocked_by_target:
             return jsonify({"message": "User not found."}), 404
 
-    data = user.to_dict(viewer_id=viewer_id, include_email=viewer_id == user.id, include_posts=True)
+    data = user.to_dict(viewer_id=viewer_id, include_email=viewer_id == user.id, include_posts=False)
+    can_view_posts = user.can_view_profile(viewer_id)
+    data["requires_follow"] = bool(user.is_private and not can_view_posts)
+    data["posts"] = []
+    data["stories"] = []
     
     if viewer:
         data = _attach_follow_access(data, viewer, user)
@@ -134,11 +156,22 @@ def get_user_profile(user_id):
     data["is_blocked"] = False
     data["blocked_by_them"] = False
 
-    if not data.get("requires_follow"):
-        data["posts"] = [
-            post.to_dict(current_user_id=viewer_id, include_comments=True)
-            for post in Post.query.filter_by(user_id=user.id).order_by(Post.created_at.desc()).all()
-        ]
+    if can_view_posts:
+        limit = min(max(int(request.args.get("limit", 18)), 1), 50)
+        from sqlalchemy.orm import joinedload
+        posts = (
+            Post.query.options(joinedload(Post.author))
+            .filter_by(user_id=user.id)
+            .order_by(Post.created_at.desc())
+            .limit(limit)
+            .all()
+        )
+        data["posts"] = [post.to_dict(current_user_id=viewer_id, include_comments=True) for post in posts]
+        from models.story import Story
+        data["stories"] = [story.to_dict(current_user_id=viewer_id) for story in (
+            Story.query.filter(Story.user_id == user.id, Story.expires_at > datetime.utcnow())
+            .order_by(Story.created_at.desc()).limit(50).all()
+        )]
     return jsonify({"user": data})
 
 
@@ -374,8 +407,15 @@ def update_settings():
         "typing_indicators_enabled", "who_can_comment", "who_can_tag", "story_privacy"
     }
 
+    ALLOWED_META_KEYS = {
+        "accent_color", "custom_bg", "font_size", "compact_mode",
+        "sidebar_collapsed", "notification_sound", "message_preview",
+        "biometric_lock_enabled", "app_lock_timeout", "language",
+        "haptic_feedback", "animation_speed", "chat_wallpaper",
+    }
+
     for key, val in payload.items():
-        if key not in model_columns:
+        if key not in model_columns and key in ALLOWED_META_KEYS:
             meta[key] = val
 
     g.current_user.theme_metadata = json.dumps(meta)

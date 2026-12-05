@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { Clapperboard, Upload } from "lucide-react";
 
 import EmptyState from "../components/EmptyState";
@@ -18,6 +18,7 @@ export default function Reels() {
   const [uploading, setUploading] = useState(false);
   const [isStoryOpen, setIsStoryOpen] = useState(false);
   const [sharedContent, setSharedContent] = useState(null);
+  const containerRef = useRef(null);
 
   const autoplayEnabled = user?.settings?.autoplay_reels !== false;
 
@@ -37,6 +38,35 @@ export default function Reels() {
 
     loadReels();
   }, []);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    let isScrolling = false;
+
+    const handleWheel = (e) => {
+      e.preventDefault();
+      if (isScrolling) return;
+
+      isScrolling = true;
+      const direction = e.deltaY > 0 ? 1 : -1;
+      
+      const itemHeight = container.firstElementChild?.offsetHeight || 0;
+      const gap = 20; // space-y-5 is 20px
+      container.scrollBy({
+        top: direction * (itemHeight + gap),
+        behavior: 'smooth'
+      });
+
+      setTimeout(() => {
+        isScrolling = false;
+      }, 500);
+    };
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    return () => container.removeEventListener('wheel', handleWheel);
+  }, [reels]);
 
   const handleUpload = async (event) => {
     event.preventDefault();
@@ -214,7 +244,7 @@ export default function Reels() {
         ) : null}
 
         {!loading && reels.length > 0 ? (
-            <div className="h-[calc(100vh-8rem)] snap-y snap-mandatory space-y-5 overflow-y-auto pr-1">
+            <div ref={containerRef} className="h-[calc(100vh-8rem)] snap-y snap-mandatory space-y-5 overflow-y-auto pr-1">
               {reels.map((reel) => (
                 <ReelCard
                   key={reel.id}

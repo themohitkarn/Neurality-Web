@@ -27,6 +27,7 @@ export default function ChatDock({
 
   const [audioRecorder, setAudioRecorder] = useState(null);
   const mediaInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
 
   // Auto-expand textarea
   useEffect(() => {
@@ -93,7 +94,7 @@ export default function ChatDock({
   const formatTime = (s) => `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`;
 
   return (
-    <div className="w-full bg-bg-amoled border-t border-white/5 pb-[max(env(safe-area-inset-bottom),8px)] pt-2">
+    <div className="w-full bg-bg-amoled border-t border-white/5 pt-2" style={{ paddingBottom: "max(env(safe-area-inset-bottom, 0px), 8px)" }}>
       {/* Reply Preview */}
       <AnimatePresence>
         {replyTo && (
@@ -115,12 +116,12 @@ export default function ChatDock({
       <div className="flex items-end gap-2 px-3">
         {/* Main Dock */}
         <div className={`
-          flex-1 flex items-end gap-2 bg-white/5 rounded-[28px] px-3 py-1.5 transition-all
-          ${isRecording ? 'bg-accent/10 border-accent/20' : 'border border-white/5 focus-within:bg-white/[0.08]'}
+          flex-1 flex items-end gap-2 bg-white/10 backdrop-blur-xl rounded-[28px] px-3 py-1.5 transition-all shadow-inner
+          ${isRecording ? 'bg-accent/10 border-accent/20' : 'border border-white/20 focus-within:bg-white/[0.15] focus-within:border-white/30'}
         `}>
           
           <button
-            onClick={onCamera}
+            onClick={() => cameraInputRef.current?.click()}
             className="w-10 h-10 flex-shrink-0 bg-accent text-white rounded-full flex items-center justify-center active:scale-90 transition-all shadow-lg shadow-accent/20"
           >
             <Camera size={20} />
@@ -132,6 +133,22 @@ export default function ChatDock({
               rows={1}
               value={text}
               onChange={(e) => { setText(e.target.value); onTyping(e.target.value.length > 0); }}
+              onFocus={() => {
+                const viewport = document.querySelector("meta[name=viewport]");
+                if (viewport) {
+                  const content = viewport.getAttribute("content") || "";
+                  if (!content.includes("maximum-scale")) {
+                    viewport.setAttribute("content", `${content}, maximum-scale=1`);
+                  }
+                }
+              }}
+              onBlur={() => {
+                const viewport = document.querySelector("meta[name=viewport]");
+                if (viewport) {
+                  const content = viewport.getAttribute("content") || "";
+                  viewport.setAttribute("content", content.replace(/,\s*maximum-scale=1/, ""));
+                }
+              }}
               placeholder="Neural message..."
               className="flex-1 bg-transparent border-none focus:ring-0 text-[15px] py-2.5 text-white placeholder-white/30 resize-none max-h-[120px] leading-tight"
             />
@@ -184,6 +201,7 @@ export default function ChatDock({
 
           <div className="flex items-center gap-0.5 mb-1">
             <input type="file" ref={mediaInputRef} onChange={handleMediaSelect} className="hidden" accept="image/*,video/*" />
+            <input type="file" ref={cameraInputRef} onChange={handleMediaSelect} className="hidden" accept="image/*" capture="environment" />
             <AnimatePresence mode="popLayout">
               {!text.trim() && !isRecording && (
                 <>
@@ -211,7 +229,7 @@ export default function ChatDock({
 
             {!isRecording && (
               <>
-                <button onClick={onStickers} className="p-2 text-white/40 hover:text-white"><Smile size={20} /></button>
+                <button onClick={onStickers} className="p-2 text-accent/80 hover:text-accent transition-all hover:scale-110 active:scale-95"><Smile size={22} strokeWidth={2.5} /></button>
                 <button onClick={() => setIsMediaTrayOpen(!isMediaTrayOpen)} className="p-2 text-white/40 hover:text-white"><Plus size={20} /></button>
               </>
             )}

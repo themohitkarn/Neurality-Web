@@ -16,6 +16,7 @@ import MessageRequestsPanel from "../components/MessageRequestsPanel";
 import EmptyState from "../components/EmptyState";
 import ThemeSelector from "../components/chat/ThemeSelector";
 import DisappearingMessagesSelector from "../components/chat/DisappearingMessagesSelector";
+import StickerPicker from "../components/chat/StickerPicker";
 import { useTheme } from "../context/ThemeContext";
 
 import { Settings, Users, Search, Loader2 } from "lucide-react";
@@ -42,6 +43,7 @@ export default function Chat() {
   const [suggestions, setSuggestions] = useState([]);
   const [chatSummary, setChatSummary] = useState(null);
   const [conversationId, setConversationId] = useState(urlConvId || null);
+  const [chatSettings, setChatSettings] = useState({});
   const [activeTheme, setActiveTheme] = useState("neural-dark");
   const [isMediaTrayOpen, setIsMediaTrayOpen] = useState(false);
   
@@ -53,6 +55,7 @@ export default function Chat() {
   const [activeVanish, setActiveVanish] = useState(0);
   const [activeSidebarTab, setActiveSidebarTab] = useState("chats");
   const [isGroupCreatorOpen, setIsGroupCreatorOpen] = useState(false);
+  const [isStickerPickerOpen, setIsStickerPickerOpen] = useState(false);
 
   const messagesEndRef = useRef(null);
   const chatContainerRef = useRef(null);
@@ -83,11 +86,13 @@ export default function Chat() {
       const [convsRes, reqsRes] = await Promise.all([chatApi.getConversations(), chatApi.getMessageRequests()]);
       const convs = convsRes?.data?.conversations || [];
       const mappedContacts = convs.map(c => {
+        const settings = c.chat_settings?.[0] || {};
         if (c.type === "direct") {
           const other = c.members.find(m => m.user_id !== user?.id);
-          return { ...other?.user, conversationId: c.id, unread_count: c.unread_count, last_message: c.messages?.[0], is_group: false };
+          const alias = settings.nickname_peer || other?.user?.username;
+          return { ...other?.user, name: alias, nickname_peer: settings.nickname_peer, conversationId: c.id, unread_count: c.unread_count, last_message: c.messages?.[0], is_group: false };
         }
-        return { ...c, is_group: true, conversationId: c.id };
+        return { ...c, is_group: true, conversationId: c.id, nickname_peer: settings.nickname_peer };
       });
       setContacts(mappedContacts);
       setRequests(reqsRes?.data || { incoming: [], outgoing: [] });
@@ -120,7 +125,14 @@ export default function Chat() {
       
       // Initialize Settings
       const settings = data.conversation?.settings || {};
-      if (settings.theme_id) injectChatTheme(settings.theme_id);
+      setChatSettings(settings);
+      if (settings.theme_color) {
+        injectChatTheme(settings.theme_color);
+        setActiveTheme(settings.theme_color);
+      } else if (settings.theme_id) {
+        injectChatTheme(settings.theme_id);
+        setActiveTheme(settings.theme_id);
+      }
       setActiveVanish(settings.disappearing_timer || 0);
 
       if (socket?.connected) socket.emit("conversation:join", data.conversation?.id || contact.conversationId);
@@ -166,8 +178,16 @@ export default function Chat() {
     socket.on("unread_update", refreshSidebar);
     socket.on("settings:sync", (data) => {
       if (data.conversationId === urlConvId) {
-        if (data.key === "theme_id") injectChatTheme(data.value);
+        setChatSettings(prev => ({ ...prev, [data.key === "theme_id" ? "theme_color" : data.key]: data.value }));
+        if (data.key === "theme_id" || data.key === "theme_color") {
+          injectChatTheme(data.value);
+          setActiveTheme(data.value);
+        }
         if (data.key === "disappearing_timer") setActiveVanish(data.value);
+        if (data.key === "nickname_peer") {
+          setContacts(prev => prev.map(c => String(c.conversationId) === String(data.conversationId) ? { ...c, name: data.value || c.username, nickname_peer: data.value } : c));
+          setSelectedContact(prev => prev && String(prev.conversationId) === String(data.conversationId) ? { ...prev, name: data.value || prev.username, nickname_peer: data.value } : prev);
+        }
       }
     });
 
@@ -344,11 +364,18 @@ export default function Chat() {
             {isDetailsOpen ? (
               <ChatDetails 
                 contact={selectedContact} 
-                settings={{ theme_color: activeTheme, disappearing_timer: activeVanish }} 
+                settings={chatSettings} 
                 onClose={() => navigate(`/chat/${urlConvId}`)} 
-                onUpdateSettings={(id) => {
-                  if (id === "theme") setIsThemeOpen(true);
-                  if (id === "disappearing") setIsVanishOpen(true);
+                onUpdateSettings={(key, val) => {
+                  if (key === "theme") setIsThemeOpen(true);
+                  else if (key === "disappearing") setIsVanishOpen(true);
+                  else {
+                    setChatSettings(prev => ({ ...prev, [key]: val }));
+                    if (key === "nickname_peer") {
+                      setContacts(prev => prev.map(c => String(c.conversationId) === String(urlConvId) ? { ...c, name: val || c.username, nickname_peer: val } : c));
+                      setSelectedContact(prev => prev ? { ...prev, name: val || prev.username, nickname_peer: val } : prev);
+                    }
+                  }
                 }} 
                 onBlock={() => {
                   if (window.confirm(`Block ${selectedContact.username}? They will not be able to message you or see your presence.`)) {
@@ -408,7 +435,7 @@ export default function Chat() {
                       </motion.div>
                     )}
                   </AnimatePresence>
-                  <ChatDock onSend={handleSendMessage} onCamera={() => {}} onMedia={() => {}} onStickers={() => {}} onTyping={(it) => socket?.emit("message:typing", { conversationId, isTyping: it })} isConnected={isConnected} isMediaTrayOpen={isMediaTrayOpen} setIsMediaTrayOpen={setIsMediaTrayOpen} replyTo={replyTo} onCancelReply={() => setReplyTo(null)} />
+                  <ChatDock onSend={handleSendMessage} onCamera={() => {}} onMedia={() => {}} onStickers={() => setIsStickerPickerOpen(true)} onTyping={(it) => socket?.emit("message:typing", { conversationId, isTyping: it })} isConnected={isConnected} isMediaTrayOpen={isMediaTrayOpen} setIsMediaTrayOpen={setIsMediaTrayOpen} replyTo={replyTo} onCancelReply={() => setReplyTo(null)} />
                 </div>
               </>
             )}
@@ -449,6 +476,13 @@ export default function Chat() {
         onReaction={(e) => { socket.emit("reaction:toggle", { messageId: reactingTo.id, emoji: e }); setReactingTo(null); }}
         onAction={handleAction}
         currentUser={user}
+      />
+
+      <StickerPicker 
+        isOpen={isStickerPickerOpen} 
+        onClose={() => setIsStickerPickerOpen(false)} 
+        socket={socket}
+        roomId={conversationId} 
       />
     </div>
   );

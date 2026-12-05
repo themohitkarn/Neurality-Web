@@ -116,12 +116,6 @@ export default function Login() {
             </button>
           </form>
 
-          <div
-            className="mt-6 rounded-xl px-4 py-3 text-sm"
-            style={{ background: "var(--surface)", color: "var(--text-muted)" }}
-          >
-            Demo: <span style={{ color: "var(--text-primary)" }}>santa@neurality.dev</span> / <span style={{ color: "var(--text-primary)" }}>northpole123</span>
-          </div>
         </div>
       )}
 

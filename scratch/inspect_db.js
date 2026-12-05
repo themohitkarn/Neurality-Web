@@ -1,8 +1,13 @@
 const { Client } = require("pg");
 
 async function main() {
+  const connectionString = process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error("DATABASE_URL is required to inspect the database.");
+  }
+
   const client = new Client({
-    connectionString: "postgresql://neondb_owner:npg_KMv0fgUqdH9N@ep-rough-mountain-ao1v22q0.c-2.ap-southeast-1.aws.neon.tech/neondb?sslmode=require"
+    connectionString
   });
   await client.connect();
   console.log("Connected to PostgreSQL successfully!");
@@ -19,5 +24,6 @@ async function main() {
 }
 
 main().catch(err => {
-  console.error("Error inspecting database:", err);
+  console.error("Database inspection failed.");
+  process.exitCode = 1;
 });

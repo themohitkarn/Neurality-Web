@@ -47,6 +47,8 @@ class User(db.Model):
     last_login = db.Column(db.DateTime, nullable=True)
     last_ip = db.Column(db.String(45), nullable=True)
     failed_login_attempts = db.Column(db.Integer, nullable=False, default=0)
+    lockout_until = db.Column(db.DateTime, nullable=True)
+    token_version = db.Column(db.Integer, nullable=False, default=1)
     
     # Granular privacy
     who_can_comment = db.Column(db.String(20), nullable=False, default="everyone")  # everyone, followers, nobody
@@ -168,18 +170,21 @@ class User(db.Model):
             "website": self.website or "",
             "location": self.location or "",
             "profile_pic": build_media_url(self.profile_pic),
-            "followers_count": self.followers.count(),
-            "following_count": self.following.count(),
-            "posts_count": (self.posts.count() if self.posts else 0) + (self.reels.count() if self.reels else 0),
+            "followers_count": getattr(self, '_followers_count', None) if getattr(self, '_followers_count', None) is not None else self.followers.count(),
+            "following_count": getattr(self, '_following_count', None) if getattr(self, '_following_count', None) is not None else self.following.count(),
+            "posts_count": getattr(self, '_posts_count', None) if getattr(self, '_posts_count', None) is not None else ((self.posts.count() if self.posts else 0) + (self.reels.count() if self.reels else 0)),
             "account_type": self.account_type or "personal",
             "created_at": self.created_at.isoformat(),
             "is_self": is_self,
             "is_following": is_following,
             "is_private": bool(self.is_private),
             "is_verified": bool(self.is_verified),
-            "is_admin": bool(self.is_admin),
             "can_message": self.can_receive_messages_from(viewer_id) if viewer_id else bool(self.allow_message_requests),
         }
+
+        # Staff status is private account metadata and is needed only by the signed-in user.
+        if is_self:
+            payload["is_admin"] = bool(self.is_admin)
 
         if include_email:
             payload["email"] = self.email

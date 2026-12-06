@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, event, or_
 
 from extensions import bcrypt, db
 from models.associations import followers, post_likes, reel_likes
@@ -12,6 +12,8 @@ class User(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(50), unique=True, nullable=False, index=True)
     email = db.Column(db.String(120), unique=False, nullable=True, index=True)
+    username_lower = db.Column(db.String(50), nullable=False)
+    email_lower = db.Column(db.String(120), nullable=True)
     phone_number = db.Column(db.String(20), unique=False, nullable=True, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     setup_step = db.Column(db.Integer, nullable=False, default=1)
@@ -58,6 +60,12 @@ class User(db.Model):
     fcm_token = db.Column(db.String(255), nullable=True)
     theme_metadata = db.Column(db.Text, nullable=True)
     interests = db.Column(db.Text, nullable=True)
+
+    @staticmethod
+    def _sync_normalized_identity(_mapper, _connection, user):
+        user.username_lower = (user.username or "").lower()
+        user.email_lower = user.email.lower() if user.email else None
+
 
     posts = db.relationship(
         "Post",
@@ -247,3 +255,7 @@ class User(db.Model):
                 ]
 
         return payload
+
+
+event.listen(User, "before_insert", User._sync_normalized_identity)
+event.listen(User, "before_update", User._sync_normalized_identity)

@@ -1,6 +1,5 @@
+import { ArrowUpRight, Heart, MessageCircle, Sparkles } from "lucide-react";
 import { Link } from "react-router-dom";
-import Footer from "./Footer";
-
 
 export default function AuthShell({
   eyebrow,
@@ -12,56 +11,59 @@ export default function AuthShell({
   children,
 }) {
   return (
-    <div className="relative min-h-screen min-h-[100dvh] overflow-hidden" style={{ background: "var(--bg)" }}>
-      {/* Decorative blobs */}
-      <div className="absolute inset-0 -z-10 overflow-hidden">
-        <div className="absolute -left-20 -top-20 h-80 w-80 rounded-full opacity-30 blur-3xl" style={{ background: "var(--accent)" }} />
-        <div className="absolute -right-20 top-1/3 h-64 w-64 rounded-full opacity-20 blur-3xl" style={{ background: "var(--gradient-end)" }} />
-        <div className="absolute bottom-0 left-1/4 h-72 w-72 rounded-full opacity-15 blur-3xl" style={{ background: "var(--accent)" }} />
-      </div>
-
-      <div className="mx-auto flex min-h-screen min-h-[100dvh] max-w-[480px] flex-col justify-center px-6 py-12">
-        {/* Logo */}
-        <div className="mb-10 text-center">
-          <Link to="/" className="inline-block">
-            <span
-              className="text-3xl font-bold tracking-tight"
-              style={{
-                background: "linear-gradient(135deg, var(--gradient-start), var(--gradient-end))",
-                WebkitBackgroundClip: "text",
-                WebkitTextFillColor: "transparent",
-              }}
-            >
-              Neurality
-            </span>
+    <main className="auth-shell">
+      <div className="auth-layout">
+        <section className="auth-column" aria-label={title || "Neurality account"}>
+          <Link to="/" className="auth-brand" aria-label="Neurality home">
+            <span className="auth-brand-mark" aria-hidden="true">n</span>
+            <span>neurality</span>
           </Link>
-        </div>
 
-        {/* Form card */}
-        <div
-          className="relative z-10 rounded-2xl p-6 sm:p-8 shadow-2xl transition-all duration-500 hover:shadow-[0_8px_32px_rgba(225,29,72,0.1)]"
-          style={{
-            background: "rgba(255, 255, 255, 0.03)",
-            backdropFilter: "blur(20px)",
-            WebkitBackdropFilter: "blur(20px)",
-            border: "1px solid rgba(255, 255, 255, 0.08)",
-          }}
-        >
-          {children}
-        </div>
+          <div className="auth-card">
+            {(eyebrow || title || description) && (
+              <header className="auth-heading">
+                {eyebrow && <p className="auth-eyebrow">{eyebrow}</p>}
+                {title && <h1>{title}</h1>}
+                {description && <p>{description}</p>}
+              </header>
+            )}
+            {children}
+          </div>
 
-        {/* Footer */}
-        <p className="mt-6 text-center text-sm" style={{ color: "var(--text-muted)" }}>
-          {footerText}{" "}
-          <Link to={footerLink} className="font-semibold" style={{ color: "var(--accent)" }}>
-            {footerLabel}
-          </Link>
-        </p>
-        <nav aria-label="Legal" className="mt-4 flex justify-center gap-4 text-xs" style={{ color: "var(--text-muted)" }}>
-          <Link to="/terms">Terms</Link><Link to="/privacy">Privacy</Link><Link to="/community-guidelines">Guidelines</Link>
-        </nav>
-        <Footer className="justify-center px-0" />
+          {footerText && footerLink && (
+            <p className="auth-switch">{footerText} <Link to={footerLink}>{footerLabel}</Link></p>
+          )}
+          <nav aria-label="Legal" className="auth-legal">
+            <Link to="/terms">Terms</Link>
+            <Link to="/privacy">Privacy</Link>
+            <Link to="/community-guidelines">Guidelines</Link>
+          </nav>
+        </section>
+
+        <aside className="auth-preview" aria-label="A glimpse of the Neurality community">
+          <div className="preview-heading">
+            <span className="preview-spark"><Sparkles size={17} /></span>
+            <span>Little moments, shared</span>
+          </div>
+          <article className="preview-post">
+            <div className="preview-person">
+              <span className="preview-avatar avatar-peach">M</span>
+              <span><strong>maya.r</strong><small>Somewhere sunny</small></span>
+              <ArrowUpRight size={18} className="preview-open" />
+            </div>
+            <div className="preview-photo" role="img" aria-label="An illustrated warm afternoon with a cup of tea and a plant">
+              <span className="photo-sun" />
+              <span className="photo-window" />
+              <span className="photo-plant">✿</span>
+              <span className="photo-cup">☕</span>
+              <span className="photo-caption">slow mornings</span>
+            </div>
+            <div className="preview-actions"><Heart size={17} /><MessageCircle size={17} /><span>little things, lately</span></div>
+          </article>
+          <p className="preview-note">A softer corner of the internet, made better by you.</p>
+          <div className="preview-dots" aria-hidden="true"><i /><i /><i /><i /><i /></div>
+        </aside>
       </div>
-    </div>
+    </main>
   );
 }

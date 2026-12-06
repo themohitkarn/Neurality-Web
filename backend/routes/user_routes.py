@@ -104,7 +104,7 @@ def search_users():
     users = (
         User.query.filter(
             or_(
-                func.lower(User.username).like(f"{q_lower}%"),
+                User.username_lower.like(f"{q_lower}%"),
                 func.lower(func.coalesce(User.full_name, "")).like(f"{q_lower}%"),
             )
         )
@@ -119,7 +119,7 @@ def search_users():
         found_ids = {u.id for u in results}
         sub_users = User.query.filter(
             or_(
-                func.lower(User.username).like(f"%{q_lower}%"),
+                User.username_lower.like(f"%{q_lower}%"),
                 func.lower(func.coalesce(User.full_name, "")).like(f"%{q_lower}%"),
             ),
             ~User.id.in_(found_ids)
@@ -265,7 +265,7 @@ def update_current_profile():
         return jsonify({"message": "Location must be 120 characters or fewer."}), 400
 
     conflicting_user = User.query.filter(
-        or_(func.lower(User.username) == username.lower(), func.lower(User.email) == email),
+        or_(User.username_lower == username.lower(), User.email_lower == email),
         User.id != g.current_user.id,
     ).first()
     if conflicting_user:

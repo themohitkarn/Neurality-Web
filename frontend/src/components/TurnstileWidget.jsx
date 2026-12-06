@@ -12,7 +12,7 @@ export default function TurnstileWidget({ onToken }) {
       if (disposed || !window.turnstile || !container.current) return;
       widgetId = window.turnstile.render(container.current, {
         sitekey: SITE_KEY,
-        theme: "dark",
+        theme: "auto",
         callback: (token) => onToken(token),
         "expired-callback": () => onToken(""),
         "error-callback": () => onToken(""),

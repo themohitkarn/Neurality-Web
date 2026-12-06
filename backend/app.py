@@ -5,11 +5,16 @@ load_dotenv()
 import os
 import json
 import logging
+import re
+import uuid
 from datetime import datetime, timezone
 
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
+from redis.exceptions import RedisError
+from limits.errors import StorageError
+from sqlalchemy.exc import SQLAlchemyError
 from cloudinary_config import *
 from routes.upload_routes import upload_bp
 from routes.seo_routes import seo_bp
@@ -42,9 +47,37 @@ from utils.video_handler import ensure_video_structure
 
 
 class JsonLogFormatter(logging.Formatter):
+    _email = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+    _bearer = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+    _jwt = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b")
+    _url_credentials = re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://)[^/@\s:]+:[^/@\s]+@")
+    _known_secret = re.compile(r"\b(?:sk_(?:live|test)_[A-Za-z0-9]{12,}|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{12,})\b")
+    _sensitive_assignment = re.compile(
+        r"""(?i)(\b(?:[A-Z0-9_]*(?:password|passwd|token|secret|api[_-]?key|authorization|otp|captcha[_-]?token|database[_-]?url|redis[_-]?url|dsn|credential|private[_-]?key|cookie)[A-Z0-9_]*|refresh[_-]?token|access[_-]?token)\b["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}\]]+)"""
+    )
+
+    @classmethod
+    def _redact(cls, value):
+        value = str(value)
+        value = cls._email.sub("[REDACTED_EMAIL]", value)
+        value = cls._bearer.sub("Bearer [REDACTED]", value)
+        value = cls._jwt.sub("[REDACTED_TOKEN]", value)
+        value = cls._known_secret.sub("[REDACTED_SECRET]", value)
+        value = cls._url_credentials.sub(r"\1[REDACTED]@", value)
+        return cls._sensitive_assignment.sub(r"\1[REDACTED]", value)
+
     def format(self, record):
-        return json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "level": record.levelname,
-                           "logger": record.name, "message": record.getMessage()}, ensure_ascii=False)
+        payload = {"timestamp": datetime.now(timezone.utc).isoformat(), "level": record.levelname,
+                   "logger": record.name, "message": self._redact(record.getMessage())}
+        request_id = getattr(record, "request_id", None)
+        if request_id:
+            payload["request_id"] = request_id
+        if record.exc_info:
+            exc_type, exc_value, _ = record.exc_info
+            payload["exception_type"] = exc_type.__name__
+            payload["exception_message"] = self._redact(exc_value)
+            payload["traceback"] = self._redact(self.formatException(record.exc_info))
+        return json.dumps(payload, ensure_ascii=False)
 
 
 def _init_error_reporting():
@@ -114,6 +147,7 @@ def create_app(config_class=Config):
  
     @app.before_request
     def handle_preflight_and_log():
+        g.request_id = str(uuid.uuid4())
         
         if request.method == "OPTIONS":
             response = jsonify({"status": "ok"})
@@ -131,6 +165,7 @@ def create_app(config_class=Config):
 
     @app.after_request
     def add_security_headers(response):
+        response.headers["X-Request-ID"] = getattr(g, "request_id", "")
         response.headers['X-Frame-Options'] = 'DENY'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
@@ -254,8 +289,16 @@ def create_app(config_class=Config):
         from werkzeug.exceptions import HTTPException
         if isinstance(exc, HTTPException):
             return exc
-        # Log the complete traceback on the server side
-        app.logger.error("Unhandled request error.")
+        request_id = getattr(g, "request_id", "unavailable")
+        app.logger.exception(
+            "Unhandled request error.",
+            extra={"request_id": request_id},
+        )
+        if isinstance(exc, (SQLAlchemyError, RedisError, StorageError)):
+            return jsonify({"message": "A required service is temporarily unavailable. Please try again."}), 503
+        from utils.turnstile import TurnstileUnavailable
+        if isinstance(exc, TurnstileUnavailable):
+            return jsonify({"message": "Security verification is temporarily unavailable. Please try again."}), 503
         # If in debug mode, raise it so standard debugger/terminal output is active
         if app.debug:
             raise exc

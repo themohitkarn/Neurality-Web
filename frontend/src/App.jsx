@@ -27,6 +27,7 @@ const Drop = lazy(() => import("./pages/Drop"));
 const Saved = lazy(() => import("./pages/Saved"));
 const Admin = lazy(() => import("./pages/Admin"));
 const Landing = lazy(() => import("./pages/Landing"));
+const ForgotPassword = lazy(() => import("./pages/ForgotPassword"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
 const PublicPost = lazy(() => import("./pages/PublicPost"));
 const NotFound = lazy(() => import("./pages/NotFound"));
@@ -106,6 +107,14 @@ export default function App() {
         element={
           <GuestRoute>
             <Login />
+          </GuestRoute>
+        }
+      />
+      <Route
+        path="/forgot-password"
+        element={
+          <GuestRoute>
+            <ForgotPassword />
           </GuestRoute>
         }
       />

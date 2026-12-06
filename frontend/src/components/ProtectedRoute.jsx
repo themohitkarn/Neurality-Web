@@ -71,12 +71,18 @@ export function ProtectedRoute() {
 
 export function GuestRoute({ children }) {
   const { user, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return <FullScreenLoader />;
   }
 
   if (user) {
+    let showSignupWelcome = false;
+    try {
+      showSignupWelcome = location.pathname === "/signup" && sessionStorage.getItem("neurality_signup_welcome") === "1";
+    } catch { /* Fall back to the normal signed-in redirect. */ }
+    if (showSignupWelcome) return children;
     return <Navigate to="/home" replace />;
   }
 

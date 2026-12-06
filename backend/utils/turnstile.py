@@ -4,11 +4,17 @@ import requests
 from flask import current_app, request
 
 
+class TurnstileUnavailable(RuntimeError):
+    """Raised when a production CAPTCHA verification cannot be performed."""
+
+
 def verify_turnstile(payload):
     secret = current_app.config.get("TURNSTILE_SECRET_KEY") or os.getenv("TURNSTILE_SECRET_KEY")
     token = (payload or {}).get("captcha_token") or (payload or {}).get("cf-turnstile-response")
     if not secret:
-        return current_app.config.get("ENVIRONMENT", "development") != "production"
+        if current_app.config.get("ENVIRONMENT", "development") == "production":
+            raise TurnstileUnavailable("Turnstile is not configured")
+        return True
     if not token:
         return False
     try:
@@ -19,5 +25,5 @@ def verify_turnstile(payload):
         )
         response.raise_for_status()
         return bool(response.json().get("success"))
-    except (requests.RequestException, ValueError):
-        return False
+    except (requests.RequestException, ValueError) as exc:
+        raise TurnstileUnavailable("Turnstile verification service is unavailable") from exc

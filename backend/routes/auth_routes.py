@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 
 from flask import Blueprint, current_app, g, jsonify, request
-from sqlalchemy import bindparam, func, or_
+from sqlalchemy import bindparam, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import inspect as sqlalchemy_inspect
 
@@ -28,13 +28,24 @@ def _get_payload():
     return request.form if request.form else (request.get_json(silent=True) or {})
 
 
+def _turnstile_error_response(payload):
+    from utils.turnstile import verify_turnstile
+    if verify_turnstile(payload):
+        return None
+    current_app.logger.warning(
+        "Turnstile rejected or missing token.",
+        extra={"request_id": getattr(g, "request_id", "unavailable")},
+    )
+    return jsonify({"message": "Complete the security check and try again."}), 400
+
+
 @auth_bp.post("/signup")
 @limiter.limit("5 per minute")
 def signup():
     payload = _get_payload()
-    from utils.turnstile import verify_turnstile
-    if not verify_turnstile(payload):
-        return jsonify({"message": "Complete the security check and try again."}), 400
+    captcha_error = _turnstile_error_response(payload)
+    if captcha_error:
+        return captcha_error
     username = (payload.get("username") or "").strip()
     email = (payload.get("email") or "").strip().lower()
     phone_number = (payload.get("phone_number") or "").strip()
@@ -91,14 +102,12 @@ def signup():
     if not verification or verification.expires_at < datetime.utcnow():
         return jsonify({"message": "Verify your email or phone number before creating an account."}), 400
 
-    existing_user = User.query.filter(
-        func.lower(User.username) == username.lower()
-    ).first()
+    existing_user = User.query.filter(User.username_lower == username.lower()).first()
     if existing_user:
         return jsonify({"message": "An account with that username already exists."}), 409
 
     existing_identifier = User.query.filter(
-        or_(func.lower(User.email) == email, User.phone_number == phone_number if phone_number else False)
+        or_(User.email_lower == email, User.phone_number == phone_number if phone_number else False)
     ).first()
     if existing_identifier:
         return jsonify({"message": "An account already uses this email address or phone number."}), 409
@@ -191,9 +200,9 @@ def get_client_ip():
 @limiter.limit("5 per minute")
 def login():
     payload = _get_payload()
-    from utils.turnstile import verify_turnstile
-    if not verify_turnstile(payload):
-        return jsonify({"message": "Complete the security check and try again."}), 400
+    captcha_error = _turnstile_error_response(payload)
+    if captcha_error:
+        return captcha_error
     identifier = (payload.get("identifier") or payload.get("email") or "").strip()
     password = payload.get("password") or ""
 
@@ -201,7 +210,7 @@ def login():
         return jsonify({"message": "Email or username and password are required."}), 400
 
     users = User.query.filter(
-        or_(func.lower(User.email) == identifier.lower(), func.lower(User.username) == identifier.lower(), User.phone_number == identifier)
+        or_(User.email_lower == identifier.lower(), User.username_lower == identifier.lower(), User.phone_number == identifier)
     ).limit(2).all()
     if len(users) > 1:
         return jsonify({"message": "This login identifier matches multiple accounts. Contact support to resolve it."}), 409
@@ -322,9 +331,9 @@ def login():
 @limiter.limit("10 per minute")
 def google_login():
     payload = _get_payload()
-    from utils.turnstile import verify_turnstile
-    if not verify_turnstile(payload):
-        return jsonify({"message": "Complete the security check and try again."}), 400
+    captcha_error = _turnstile_error_response(payload)
+    if captcha_error:
+        return captcha_error
     id_token = (payload.get("id_token") or "").strip()
     if not id_token:
         return jsonify({"message": "Google sign-in token is required."}), 400
@@ -339,7 +348,7 @@ def google_login():
     email = (claims.get("email") or "").strip().lower()
     if not email or not claims.get("email_verified"):
         return jsonify({"message": "Use a verified Google email address."}), 401
-    user = User.query.filter(func.lower(User.email) == email).first()
+    user = User.query.filter(User.email_lower == email).first()
     if not user:
         return jsonify({"message": "No account uses this Google email. Create an account first."}), 404
 
@@ -364,9 +373,9 @@ def google_login():
 @limiter.limit("5 per minute")
 def google_signup():
     payload = _get_payload()
-    from utils.turnstile import verify_turnstile
-    if not verify_turnstile(payload):
-        return jsonify({"message": "Complete the security check and try again."}), 400
+    captcha_error = _turnstile_error_response(payload)
+    if captcha_error:
+        return captcha_error
     id_token = (payload.get("id_token") or "").strip()
     username = (payload.get("username") or "").strip()
     birth_date_raw = (payload.get("birth_date") or "").strip()
@@ -393,9 +402,9 @@ def google_signup():
     email = (claims.get("email") or "").strip().lower()
     if not email or not claims.get("email_verified"):
         return jsonify({"message": "Use a verified Google email address."}), 401
-    if User.query.filter(func.lower(User.email) == email).first():
+    if User.query.filter(User.email_lower == email).first():
         return jsonify({"message": "An account already uses this Google email. Log in instead."}), 409
-    if User.query.filter(func.lower(User.username) == username.lower()).first():
+    if User.query.filter(User.username_lower == username.lower()).first():
         return jsonify({"message": "That username is already in use."}), 409
     user = User(username=username, email=email, full_name=(claims.get("name") or "")[:120] or None)
     import json
@@ -442,9 +451,9 @@ def google_signup():
 @limiter.limit("5 per minute")
 def login_verify():
     payload = _get_payload()
-    from utils.turnstile import verify_turnstile
-    if not verify_turnstile(payload):
-        return jsonify({"message": "Complete the security check and try again."}), 400
+    captcha_error = _turnstile_error_response(payload)
+    if captcha_error:
+        return captcha_error
     identifier = (payload.get("identifier") or "").strip()
     otp = (payload.get("otp") or "").strip()
     
@@ -452,10 +461,10 @@ def login_verify():
         return jsonify({"message": "Identifier and OTP are required."}), 400
 
     # 1. Uniquely resolve the user by username first, falling back to email or phone number
-    user = User.query.filter(func.lower(User.username) == identifier.lower()).first()
+    user = User.query.filter(User.username_lower == identifier.lower()).first()
     if not user:
         user = User.query.filter(
-            or_(func.lower(User.email) == identifier.lower(), User.phone_number == identifier)
+            or_(User.email_lower == identifier.lower(), User.phone_number == identifier)
         ).first()
 
     if not user:
@@ -755,12 +764,12 @@ def check_identity():
             return jsonify({"message": "Please provide a valid email address."}), 400
         if "@" not in identifier and not re.fullmatch(r"\+[1-9]\d{7,14}", identifier):
             return jsonify({"message": "Use a valid email address or phone number in international format."}), 400
-        user_by_username = User.query.filter(func.lower(User.username) == identifier).first()
+        user_by_username = User.query.filter(User.username_lower == identifier).first()
         if user_by_username:
             return jsonify({"message": "An account with this username already exists."}), 409
         
         existing_contact = User.query.filter(
-            or_(func.lower(User.email) == identifier, User.phone_number == identifier)
+            or_(User.email_lower == identifier, User.phone_number == identifier)
         ).first()
         if existing_contact:
             return jsonify({"message": "An account already uses this email address or phone number."}), 409
@@ -774,8 +783,8 @@ def check_identity():
     # We still need to find the user by username, email, or phone number to let them log in.
     user = User.query.filter(
         or_(
-            func.lower(User.email) == identifier,
-            func.lower(User.username) == identifier,
+            User.email_lower == identifier,
+            User.username_lower == identifier,
             User.phone_number == identifier
         )
     ).first()
@@ -798,16 +807,16 @@ def username_availability():
     valid = bool(re.fullmatch(r"[A-Za-z0-9._]{3,30}", username)) and username.lower() not in reserved
     if not valid:
         return jsonify({"available": False, "valid": False})
-    exists = User.query.filter(func.lower(User.username) == username.lower()).first() is not None
+    exists = User.query.filter(User.username_lower == username.lower()).first() is not None
     return jsonify({"available": not exists, "valid": True})
 
 @auth_bp.post("/send-otp")
 @limiter.limit("5 per minute")
 def send_otp():
     payload = _get_payload()
-    from utils.turnstile import verify_turnstile
-    if not verify_turnstile(payload):
-        return jsonify({"message": "Complete the security check and try again."}), 400
+    captcha_error = _turnstile_error_response(payload)
+    if captcha_error:
+        return captcha_error
     identifier = (payload.get("identifier") or "").strip().lower()
     purpose = (payload.get("purpose") or "signup").strip().lower()
 
@@ -833,9 +842,9 @@ def send_otp():
 @limiter.limit("10 per minute")
 def verify_otp():
     payload = _get_payload()
-    from utils.turnstile import verify_turnstile
-    if not verify_turnstile(payload):
-        return jsonify({"message": "Complete the security check and try again."}), 400
+    captcha_error = _turnstile_error_response(payload)
+    if captcha_error:
+        return captcha_error
     identifier = (payload.get("identifier") or "").strip().lower()
     otp = (payload.get("otp") or "").strip()
     purpose = (payload.get("purpose") or "signup").strip().lower()
@@ -870,7 +879,7 @@ def verify_otp():
     if purpose == "password_reset":
         # Find user by identifier
         user = User.query.filter(
-            or_(func.lower(User.email) == identifier, func.lower(User.username) == identifier, User.phone_number == identifier)
+            or_(User.email_lower == identifier, User.username_lower == identifier, User.phone_number == identifier)
         ).first()
         if user:
             from utils.jwt_helper import generate_password_reset_token

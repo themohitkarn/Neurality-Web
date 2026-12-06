@@ -192,7 +192,7 @@ def search_users():
     users = (
         User.query.filter(
             or_(
-                func.lower(User.username).like(f"%{query.lower()}%"),
+                User.username_lower.like(f"%{query.lower()}%"),
                 func.lower(func.coalesce(User.full_name, "")).like(f"%{query.lower()}%"),
             )
         )

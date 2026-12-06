@@ -1,50 +1,130 @@
-import { ArrowRight, LockKeyhole, Radio, UsersRound } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRight, Check, Heart, LockKeyhole, Menu, MessageCircle, Radio, ShieldCheck, Sparkles, UsersRound, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import Footer from "../components/Footer";
 
-export default function Landing() {
-  document.title = "Neurality — a more thoughtful social network";
-  return (
-    <div className="min-h-screen overflow-x-hidden" style={{ background: "var(--bg)", color: "var(--text-primary)" }}>
-      <header className="mx-auto flex max-w-6xl items-center justify-between px-5 py-5 sm:px-8">
-        <Link to="/" aria-label="Neurality home" className="text-xl font-bold tracking-tight" style={{ color: "var(--accent)" }}>Neurality</Link>
-        <nav className="flex items-center gap-4 text-sm">
-          <Link to="/login" className="hidden sm:inline">Log in</Link>
-          <Link to="/signup" className="btn-primary px-4 py-2">Join Neurality</Link>
-        </nav>
-      </header>
-      <main>
-        <section className="mx-auto grid max-w-6xl items-center gap-12 px-5 pb-20 pt-12 sm:px-8 sm:pt-20 lg:grid-cols-[1.05fr_.95fr] lg:pb-28">
-          <div>
-            <p className="mb-5 text-xs font-semibold uppercase tracking-[.24em]" style={{ color: "var(--accent)" }}>A place to find your signal</p>
-            <h1 className="max-w-3xl text-5xl font-semibold leading-[1.04] tracking-tight sm:text-6xl lg:text-7xl">Make room for the things that connect us.</h1>
-            <p className="mt-6 max-w-xl text-base leading-7 sm:text-lg" style={{ color: "var(--text-secondary)" }}>Share moments, follow the people who inspire you, and keep private conversations private.</p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <Link to="/signup" className="btn-primary">Create your account <ArrowRight size={16} /></Link>
-              <Link to="/login" className="btn-secondary">I already have an account</Link>
-            </div>
-            <p className="mt-5 text-xs" style={{ color: "var(--text-muted)" }}>Built for real conversations and communities.</p>
-          </div>
-          <div className="relative min-h-[300px] overflow-hidden rounded-[2rem] border p-6 sm:min-h-[390px] sm:p-8" style={{ borderColor: "var(--border)", background: "radial-gradient(circle at 75% 25%, rgba(139,92,246,.36), transparent 42%), linear-gradient(145deg,#171421,#0b0b10 70%)" }} aria-label="Abstract glowing constellation representing community">
-            <div className="absolute inset-0 opacity-30" style={{ backgroundImage: "linear-gradient(rgba(255,255,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.06) 1px, transparent 1px)", backgroundSize: "34px 34px" }} />
-            <div className="relative flex h-full min-h-[260px] flex-col justify-between sm:min-h-[330px]">
-              <div className="flex items-start justify-between"><span className="rounded-full border border-white/10 bg-black/20 px-3 py-1.5 text-xs text-white/70">Your space, your pace</span><Radio className="text-violet-300" /></div>
-              <div className="mx-auto grid h-44 w-44 place-items-center rounded-full border border-violet-200/20 bg-violet-400/10 shadow-[0_0_90px_rgba(139,92,246,.25)] sm:h-56 sm:w-56">
-                <div className="grid h-28 w-28 place-items-center rounded-full border border-white/15 bg-white/5 text-4xl font-semibold text-white sm:h-36 sm:w-36">N</div>
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-xs text-white/75 sm:gap-3">
-                {[ [LockKeyhole,"Private by design"], [UsersRound,"Your people"], [Radio,"Fresh ideas"] ].map(([Icon,label]) => <div key={label} className="flex min-h-14 items-center gap-2 rounded-xl border border-white/10 bg-black/20 p-2 sm:p-3"><Icon size={16} className="shrink-0 text-violet-300"/><span>{label}</span></div>)}
-              </div>
-            </div>
-          </div>
-        </section>
-        <section className="border-y px-5 py-14 sm:px-8" style={{ borderColor: "var(--border)", background: "var(--surface)" }}>
-          <div className="mx-auto grid max-w-6xl gap-8 sm:grid-cols-3">
-            {[ ["Share what matters","Photos, stories, and short videos belong in one place."], ["Choose your audience","Private profiles and story audiences put control in your hands."], ["Stay connected","Chat and discover creators who share your interests."] ].map(([title,body]) => <article key={title}><h2 className="text-lg font-semibold">{title}</h2><p className="mt-2 text-sm leading-6" style={{ color: "var(--text-secondary)" }}>{body}</p></article>)}
-          </div>
-        </section>
-      </main>
-      <Footer />
+const PAGE_TITLE = "Neurality — a more thoughtful social network";
+const PAGE_DESCRIPTION = "Share moments, follow the people who inspire you, and keep private conversations private. Find your people on Neurality.";
+
+function setMeta(selector, attribute, value) {
+  let element = document.head.querySelector(selector);
+  if (!element) {
+    element = document.createElement(selector.startsWith("link") ? "link" : "meta");
+    document.head.appendChild(element);
+  }
+  element.setAttribute(attribute, value);
+}
+
+function Brand() {
+  return <Link to="/" className="landing-brand" aria-label="Neurality home"><span className="landing-brand-mark" aria-hidden="true">n</span><span>neurality</span></Link>;
+}
+
+function Avatar({ initials, className = "" }) {
+  return <span className={`landing-avatar ${className}`} aria-label={`${initials} profile avatar`}>{initials}</span>;
+}
+
+function AppPreview() {
+  return <div className="landing-preview-wrap" aria-label="Preview of a Neurality feed with stories and a private chat">
+    <div className="landing-preview-orbit landing-preview-orbit-one" aria-hidden="true" />
+    <div className="landing-preview-orbit landing-preview-orbit-two" aria-hidden="true" />
+    <div className="landing-phone">
+      <div className="landing-phone-top"><span className="landing-phone-brand"><span className="landing-brand-mark">n</span> neurality</span><button className="landing-icon-button" aria-label="Notifications"><Heart size={18} /></button></div>
+      <div className="landing-story-row" aria-label="Stories preview">
+        <div className="landing-story"><Avatar initials="You" className="landing-avatar-you" /><span>Your story</span></div>
+        <div className="landing-story"><Avatar initials="AM" className="landing-avatar-peach" /><span>Amaya</span></div>
+        <div className="landing-story"><Avatar initials="RK" className="landing-avatar-lilac" /><span>Rohan</span></div>
+        <div className="landing-story"><Avatar initials="SJ" className="landing-avatar-mint" /><span>Sana</span></div>
+      </div>
+      <article className="landing-post">
+        <header><Avatar initials="AM" className="landing-avatar-peach landing-avatar-small" /><span><strong>amaya.m</strong><small>Just now · Close friends</small></span><span className="landing-post-more" aria-hidden="true">···</span></header>
+        <div className="landing-post-art" role="img" aria-label="A warm abstract sunset illustration"><span className="landing-sun" /><span className="landing-hill landing-hill-back" /><span className="landing-hill landing-hill-front" /><span className="landing-post-note">slow mornings ☀️</span></div>
+        <div className="landing-post-actions"><Heart size={18} /><MessageCircle size={18} /><span>Made for your people</span></div>
+      </article>
+      <div className="landing-chat-bubble"><span className="landing-chat-icon"><MessageCircle size={17} /></span><span><strong>A little hello</strong><small>“This made me think of you 🌼”</small></span><Avatar initials="RK" className="landing-avatar-lilac landing-avatar-small" /></div>
     </div>
-  );
+    <div className="landing-float-note"><span className="landing-float-heart"><Heart size={15} fill="currentColor" /></span><span><strong>Your people, your pace</strong><small>Share what feels right</small></span></div>
+  </div>;
+}
+
+const features = [
+  { icon: Camera, title: "Share what matters", body: "Post photos, little moments, and stories that feel like you.", visual: "story" },
+  { icon: LockKeyhole, title: "Choose your audience", body: "Set a private profile and decide who can see your stories.", visual: "audience" },
+  { icon: MessageCircle, title: "Stay connected", body: "Keep up with friends and make room for thoughtful conversations.", visual: "chat" },
+];
+
+function FeatureVisual({ type }) {
+  if (type === "story") return <div className="feature-visual feature-story-visual" aria-hidden="true"><span className="feature-story-ring"><Avatar initials="AM" className="landing-avatar-peach" /></span><span className="feature-sparkle"><Sparkles size={17} /></span></div>;
+  if (type === "audience") return <div className="feature-visual feature-audience-visual" aria-hidden="true"><span className="feature-audience-icon"><LockKeyhole size={24} /></span><span className="feature-audience-chip"><UsersRound size={14} /> Close friends <Check size={14} /></span></div>;
+  return <div className="feature-visual feature-chat-visual" aria-hidden="true"><span className="feature-chat-pill">You made my day 🌼</span><span className="feature-chat-pill feature-chat-pill-reply">Aww, you too!</span><MessageCircle size={19} /></div>;
+}
+
+export default function Landing() {
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    document.title = PAGE_TITLE;
+    setMeta('meta[name="description"]', "content", PAGE_DESCRIPTION);
+    setMeta('meta[property="og:type"]', "content", "website");
+    setMeta('meta[property="og:title"]', "content", PAGE_TITLE);
+    setMeta('meta[property="og:description"]', "content", PAGE_DESCRIPTION);
+    setMeta('meta[property="og:url"]', "content", "https://neurality.in/");
+    setMeta('meta[name="twitter:card"]', "content", "summary_large_image");
+    setMeta('meta[name="twitter:title"]', "content", PAGE_TITLE);
+    setMeta('meta[name="twitter:description"]', "content", PAGE_DESCRIPTION);
+    setMeta('link[rel="canonical"]', "href", "https://neurality.in/");
+
+    let jsonLd = document.getElementById("neurality-landing-jsonld");
+    if (!jsonLd) {
+      jsonLd = document.createElement("script");
+      jsonLd.id = "neurality-landing-jsonld";
+      jsonLd.type = "application/ld+json";
+      document.head.appendChild(jsonLd);
+    }
+    jsonLd.textContent = JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "Organization",
+      name: "Neurality",
+      url: "https://neurality.in/",
+      description: PAGE_DESCRIPTION,
+    });
+    return () => jsonLd?.remove();
+  }, []);
+
+  const closeMenu = () => setMenuOpen(false);
+  return <div className="landing-page">
+    <header className="landing-header">
+      <div className="landing-header-inner"><Brand />
+        <nav className="landing-desktop-nav" aria-label="Main navigation">
+          <Link to="/login" className="landing-login">Log in</Link><Link to="/signup" className="landing-button landing-button-small">Join Neurality <ArrowRight size={16} /></Link>
+        </nav>
+        <button type="button" className="landing-menu-toggle" aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={menuOpen} aria-controls="landing-mobile-nav" onClick={() => setMenuOpen((open) => !open)}>{menuOpen ? <X size={22} /> : <Menu size={22} />}</button>
+      </div>
+      {menuOpen && <nav id="landing-mobile-nav" className="landing-mobile-nav" aria-label="Mobile navigation"><Link to="/login" onClick={closeMenu}>Log in</Link><Link to="/signup" className="landing-button" onClick={closeMenu}>Join Neurality <ArrowRight size={16} /></Link></nav>}
+    </header>
+
+    <main>
+      <section className="landing-hero landing-container" aria-labelledby="landing-title">
+        <div className="landing-hero-copy"><p className="landing-eyebrow"><span aria-hidden="true">✳</span> A place to find your people</p>
+          <h1 id="landing-title">Make room for the things that connect us.</h1>
+          <p className="landing-hero-subtitle">Share moments, follow the people who inspire you, and keep private conversations private.</p>
+          <div className="landing-hero-actions"><Link to="/signup" className="landing-button">Create your account <ArrowRight size={18} /></Link><Link to="/login" className="landing-secondary-button">I already have an account</Link></div>
+          <p className="landing-reassurance"><ShieldCheck size={17} /> A social space that puts your people first.</p>
+        </div><AppPreview />
+      </section>
+
+      <section id="features" className="landing-section landing-features" aria-labelledby="features-title"><div className="landing-container">
+        <div className="landing-section-heading"><p className="landing-eyebrow">Made for everyday connection</p><h2 id="features-title">Good things happen when it feels like your space.</h2></div>
+        <div className="landing-feature-grid">{features.map(({ icon: Icon, title, body, visual }) => <article className="landing-feature-card" key={title}><FeatureVisual type={visual} /><span className="landing-feature-icon"><Icon size={19} /></span><h3>{title}</h3><p>{body}</p></article>)}</div>
+      </div></section>
+
+      <section className="landing-section landing-how" aria-labelledby="how-title"><div className="landing-container"><div className="landing-section-heading"><p className="landing-eyebrow">A few easy steps</p><h2 id="how-title">Make yourself at home.</h2></div>
+        <ol className="landing-steps"><li><span className="landing-step-number">01</span><span className="landing-step-icon"><UsersRound size={21} /></span><h3>Sign up</h3><p>Set up your profile and choose a username that feels like you.</p></li><li><span className="landing-step-number">02</span><span className="landing-step-icon"><Sparkles size={21} /></span><h3>Pick your interests</h3><p>Choose a few things you enjoy to help shape your feed.</p></li><li><span className="landing-step-number">03</span><span className="landing-step-icon"><Heart size={21} /></span><h3>Follow and share</h3><p>Find people you like, then share as much or as little as you want.</p></li></ol>
+      </div></section>
+
+      <section className="landing-section landing-privacy" id="about" aria-labelledby="privacy-title"><div className="landing-container landing-privacy-inner"><div className="landing-privacy-icon" aria-hidden="true"><LockKeyhole size={27} /></div><div><p className="landing-eyebrow">Your space, your choices</p><h2 id="privacy-title">Connection feels better with control.</h2><p className="landing-privacy-copy">Choose a private profile, manage who can see your stories, and use block or report tools when you need them. You can manage or delete your account from Settings.</p><Link to="/privacy" className="landing-text-link">Read our privacy policy <ArrowRight size={16} /></Link></div><div className="landing-privacy-list"><p><Check size={17} /> Private profile controls</p><p><Check size={17} /> Story audience choices</p><p><Check size={17} /> Block and report tools</p><p><Check size={17} /> Account deletion in Settings</p></div></div></section>
+
+      <section className="landing-final-cta"><div className="landing-container landing-final-inner"><span className="landing-cta-flower" aria-hidden="true">✳</span><h2>There’s room for you here.</h2><p>Bring your interests, your people, and the little things worth sharing.</p><Link to="/signup" className="landing-button">Join Neurality <ArrowRight size={18} /></Link></div></section>
+    </main>
+    <Footer className="landing-footer" />
+  </div>;
 }

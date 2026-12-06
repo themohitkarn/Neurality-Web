@@ -218,11 +218,13 @@ export default function Chat() {
       if (type === "image" && metadata.file) {
         const formData = new FormData();
         formData.append("file", metadata.file);
+        formData.append("conversation_id", conversationId);
         const res = await chatApi.upload(formData);
         finalContent = res.data.url;
       } else if (type === "voice" && metadata.blob) {
         const formData = new FormData();
         formData.append("file", metadata.blob, "voice.ogg");
+        formData.append("conversation_id", conversationId);
         const res = await chatApi.upload(formData);
         finalContent = res.data.url;
       }

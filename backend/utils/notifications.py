@@ -5,20 +5,21 @@ from flask import current_app
 
 # Initialize Firebase Admin SDK
 # The user needs to place their service account JSON file in the backend directory
-SERVICE_ACCOUNT_PATH = os.path.join(os.path.dirname(__file__), "..", "firebase-service-account.json")
+SERVICE_ACCOUNT_PATH = os.getenv("FIREBASE_SERVICE_ACCOUNT_PATH") or os.path.join(os.path.dirname(__file__), "..", "firebase-service-account.json")
 
 def init_firebase():
-    if not os.path.exists(SERVICE_ACCOUNT_PATH):
-        print("Firebase service account file not found. Push notifications will be disabled.")
-        return False
-    
     try:
         if not firebase_admin._apps:
-            cred = credentials.Certificate(SERVICE_ACCOUNT_PATH)
-            firebase_admin.initialize_app(cred)
+            if os.path.exists(SERVICE_ACCOUNT_PATH):
+                firebase_admin.initialize_app(credentials.Certificate(SERVICE_ACCOUNT_PATH))
+            elif os.getenv("GOOGLE_APPLICATION_CREDENTIALS"):
+                firebase_admin.initialize_app()
+            else:
+                current_app.logger.info("Firebase features are unavailable because credentials are not configured.")
+                return False
         return True
     except Exception:
-        print("Firebase initialization failed.")
+        current_app.logger.error("Firebase initialization failed.")
         return False
 
 def send_push_notification(token, title, body, data=None, image=None):
@@ -41,7 +42,7 @@ def send_push_notification(token, title, body, data=None, image=None):
         response = messaging.send(message)
         return True
     except Exception:
-        print("Push notification delivery failed.")
+        current_app.logger.warning("Push notification delivery failed.")
         return False
 
 def notify_new_message(sender, receiver, message):

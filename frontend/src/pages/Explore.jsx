@@ -17,7 +17,7 @@ export default function Explore() {
     const loadExplore = async () => {
       setLoading(true);
       try {
-        const [recommended, feed] = await Promise.all([postApi.recommended(8), postApi.feed(1, 8)]);
+        const [recommended, feed] = await Promise.all([postApi.recommended(8), postApi.feed(null, 8)]);
         const merged = [...(recommended.data.posts || []), ...(feed.data.posts || [])];
         const unique = [];
         const seen = new Set();

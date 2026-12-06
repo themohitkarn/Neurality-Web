@@ -73,8 +73,9 @@ def create_story():
 @story_bp.get("/feed")
 @token_required
 def get_stories():
-    following_ids = [user.id for user in g.current_user.following.all()]
-    visible_user_ids = following_ids + [g.current_user.id]
+    from models.associations import followers as followers_table
+    from utils.pagination import cursor_page
+    following_ids = db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id)
 
     # Get active stories (not expired)
     query = Story.query.filter(Story.expires_at > datetime.utcnow())
@@ -82,12 +83,16 @@ def get_stories():
     # Filter by following or public users
     query = query.join(User, Story.user_id == User.id).filter(
         or_(
-            Story.user_id.in_(visible_user_ids),
+            Story.user_id.in_(following_ids),
+            Story.user_id == g.current_user.id,
             User.is_private.is_(False)
         )
     )
 
-    active_stories = query.order_by(Story.created_at.asc()).all()
+    try:
+        active_stories, next_cursor, limit = cursor_page(query, Story, default_limit=100, max_limit=200)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
 
     grouped = OrderedDict()
     
@@ -114,7 +119,7 @@ def get_stories():
         if not story_payload["is_seen"]:
             grouped[author_id]["all_seen"] = False
 
-    return jsonify({"stories": list(grouped.values())})
+    return jsonify({"stories": list(grouped.values()), "next_cursor": next_cursor, "has_next": next_cursor is not None, "limit": limit})
 
 
 @story_bp.post("/<int:story_id>/seen")
@@ -184,19 +189,21 @@ def get_story_viewers(story_id):
         return jsonify({"message": "Only the story author can view story analytics."}), 403
 
     from sqlalchemy.orm import joinedload
-    viewers_list = (
-        StorySeen.query.options(joinedload(StorySeen.story))
-        .filter_by(story_id=story_id)
-        .order_by(StorySeen.created_at.desc())
-        .all()
-    )
+    from utils.pagination import cursor_page
+    try:
+        viewers_list, next_cursor, limit = cursor_page(
+            StorySeen.query.options(joinedload(StorySeen.user)).filter_by(story_id=story_id),
+            StorySeen, default_limit=50, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
 
-    reactions_map = {r.user_id: r.emoji for r in story.reactions}
+    reactions_map = {r.user_id: r.emoji for r in story.reactions.order_by(StoryReaction.created_at.desc()).limit(100).all()}
 
     viewers_data = []
     from models.user import User
     for v in viewers_list:
-        user = db.session.get(User, v.user_id)
+        user = v.user
         if user:
             viewers_data.append({
                 "id": user.id,
@@ -210,4 +217,7 @@ def get_story_viewers(story_id):
         "story_id": story_id,
         "views_count": len(viewers_data),
         "viewers": viewers_data
+        ,"next_cursor": next_cursor,
+        "has_next": next_cursor is not None,
+        "limit": limit,
     })

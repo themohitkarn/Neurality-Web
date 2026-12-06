@@ -52,6 +52,7 @@ coverage/
 # =========================
 logs/
 *.log
+*.dump
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -97,6 +98,12 @@ tmp/
 *.temp
 backend/static/uploads/
 backend/static/videos/
+
+# Local portfolio, scratch tooling, and launch helpers
+fiverr-portfolio/
+scratch/
+realtime-server/scratch/
+systemrun.py
 
 # =========================
 # Firebase
@@ -161,3 +168,11 @@ test-results/
 # Neurality Specific
 neurality_runtime.db
 instance/
+.env
+.env.*
+!.env.example
+scratch/
+**/scratch/
+fiverr-portfolio/
+systemrun.py
+*.dump

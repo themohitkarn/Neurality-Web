@@ -1,4 +1,5 @@
 from sqlalchemy import or_
+from sqlalchemy.orm import joinedload
 
 from flask import Blueprint, g, jsonify, request
 
@@ -12,6 +13,14 @@ from utils.jwt_helper import token_required
 
 
 post_bp = Blueprint("posts", __name__)
+
+
+@post_bp.get("/public/<int:post_id>")
+def get_public_post(post_id):
+    post = Post.query.options(joinedload(Post.author)).filter_by(id=post_id).first()
+    if not post or post.author.is_private:
+        return jsonify({"message": "Post not found."}), 404
+    return jsonify({"post": post.to_dict(current_user_id=None, include_comments=False)})
 
 
 @post_bp.post("/create")
@@ -105,81 +114,53 @@ def create_post():
 def get_feed():
     from utils.redis_service import RedisService
     cursor = request.args.get("cursor")
-    page = max(int(request.args.get("page", 1)), 1)
-    per_page = min(max(int(request.args.get("per_page", 10)), 1), 20)
+    from utils.pagination import cursor_page
 
-    # 1. Try Redis Feed Cache for page 1 without cursor
-    cache_key = f"neurality:feed:{g.current_user.id}:{cursor or page}"
-    if not cursor and page == 1:
+    # Cache only the first cursor page.
+    cache_key = f"neurality:feed:{g.current_user.id}:first"
+    if not cursor:
         cached_feed = RedisService.get(cache_key)
         if cached_feed:
             return jsonify(cached_feed)
 
     from models.associations import followers as followers_table
-    following_ids = [r[0] for r in db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id).all()]
-    feed_user_ids = following_ids + [g.current_user.id]
+    following_ids = db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id)
 
     # Filter out blocked/blocking users and hidden posts
-    blocked_ids = [b.blocked_id for b in BlockedUser.query.filter_by(blocker_id=g.current_user.id).all()]
-    blocker_ids = [b.blocker_id for b in BlockedUser.query.filter_by(blocked_id=g.current_user.id).all()]
-    exclude_user_ids = set(blocked_ids + blocker_ids)
+    blocked_ids = db.session.query(BlockedUser.blocked_id).filter_by(blocker_id=g.current_user.id)
+    blocker_ids = db.session.query(BlockedUser.blocker_id).filter_by(blocked_id=g.current_user.id)
 
-    hidden_post_ids = [h.post_id for h in HiddenContent.query.filter_by(user_id=g.current_user.id).filter(HiddenContent.post_id.isnot(None)).all()]
+    hidden_post_ids = db.session.query(HiddenContent.post_id).filter_by(user_id=g.current_user.id).filter(HiddenContent.post_id.isnot(None))
 
     query = Post.query
-    if exclude_user_ids:
-        query = query.filter(~Post.user_id.in_(exclude_user_ids))
-    if hidden_post_ids:
-        query = query.filter(~Post.id.in_(hidden_post_ids))
+    query = query.filter(~Post.user_id.in_(blocked_ids)).filter(~Post.user_id.in_(blocker_ids))
+    query = query.filter(~Post.id.in_(hidden_post_ids))
 
-    if feed_user_ids:
-        query_filtered = query.filter(Post.user_id.in_(feed_user_ids))
-        if db.session.query(query_filtered.exists()).scalar():
-            query = query_filtered
-        else:
-            query = query.join(User, Post.user_id == User.id).filter(
-                or_(User.is_private.is_(False), User.id.in_(feed_user_ids))
-            )
-            if exclude_user_ids:
-                query = query.filter(~Post.user_id.in_(exclude_user_ids))
-            if hidden_post_ids:
-                query = query.filter(~Post.id.in_(hidden_post_ids))
+    query_filtered = query.filter(or_(Post.user_id == g.current_user.id, Post.user_id.in_(following_ids)))
+    if db.session.query(query_filtered.exists()).scalar():
+        query = query_filtered
     else:
         query = query.join(User, Post.user_id == User.id).filter(
-            or_(User.is_private.is_(False), User.id.in_(feed_user_ids))
+            or_(User.is_private.is_(False), User.id == g.current_user.id, User.id.in_(following_ids))
         )
-        if exclude_user_ids:
-            query = query.filter(~Post.user_id.in_(exclude_user_ids))
-        if hidden_post_ids:
-            query = query.filter(~Post.id.in_(hidden_post_ids))
-
-    # 2. Support Cursor-Based Pagination (Post.created_at < cursor_date) to eliminate OFFSET penalty
-    if cursor:
-        try:
-            from datetime import datetime
-            cursor_dt = datetime.fromisoformat(cursor)
-            query = query.filter(Post.created_at < cursor_dt)
-        except Exception:
-            pass
 
     from sqlalchemy.orm import joinedload
     query = query.options(joinedload(Post.author))
 
-    pagination = query.order_by(Post.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
-    items = pagination.items
-
-    next_cursor = items[-1].created_at.isoformat() if items else None
+    try:
+        items, next_cursor, per_page = cursor_page(query, Post, default_limit=10, max_limit=50)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    from models.post import serialize_posts
     response_data = {
-        "posts": [post.to_dict(current_user_id=g.current_user.id) for post in items],
-        "page": page,
+        "posts": serialize_posts(items, current_user_id=g.current_user.id, include_comments=False),
         "per_page": per_page,
-        "total": pagination.total,
-        "has_next": pagination.has_next,
+        "has_next": next_cursor is not None,
         "next_cursor": next_cursor
     }
 
     # Cache page 1 feed in Redis for 60 seconds
-    if not cursor and page == 1:
+    if not cursor:
         RedisService.set(cache_key, response_data, ttl=60)
 
     return jsonify(response_data)

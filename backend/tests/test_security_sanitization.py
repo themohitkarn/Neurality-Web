@@ -66,7 +66,7 @@ class SecuritySanitizationTestCase(unittest.TestCase):
             headers={"Authorization": f"Bearer {self.token}"}
         )
         self.assertEqual(res.status_code, 400)
-        self.assertIn("required", res.get_json()["message"].lower() if "message" in res.get_json() else "")
+        self.assertIn("unsupported file type", res.get_json()["message"].lower())
 
     def test_sql_injection_resilience_in_search(self):
         # SQL Injection payload in user search query

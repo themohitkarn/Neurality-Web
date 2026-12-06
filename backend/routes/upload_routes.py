@@ -1,6 +1,8 @@
-from flask import Blueprint, request, jsonify
-import cloudinary.uploader
+from flask import Blueprint, request, jsonify, g, current_app
+from extensions import db
 from utils.jwt_helper import token_required
+from utils.image_handler import save_uploaded_image, build_media_url
+from models.media_asset import MediaAsset
 
 upload_bp = Blueprint("upload", __name__)
 
@@ -36,40 +38,22 @@ def upload_file():
             "message": "File type not allowed."
         }), 400
 
-    # Read a small chunk to verify the file is not empty or overly large in memory
-    # Cloudinary also enforces its own limits, but let's do a basic type check.
-    content_type = file.content_type or ""
-    # Basic sanitize check on mime type
-    is_valid_mime = (
-        content_type.startswith("image/") or
-        content_type.startswith("video/") or
-        content_type.startswith("audio/") or
-        content_type in ["application/pdf", "text/plain", "application/msword", 
-                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
-    )
-
-    if not is_valid_mime:
-        return jsonify({
-            "success": False,
-            "message": "Invalid file signature/content-type."
-        }), 400
-
     try:
-        result = cloudinary.uploader.upload(
-            file,
-            folder="neurality/chat",
-            resource_type="auto"
-        )
-
+        path = save_uploaded_image(file, category="posts")
+        db.session.add(MediaAsset(media_key=path, owner_id=g.current_user.id))
+        db.session.commit()
         return jsonify({
             "success": True,
-            "url": result["secure_url"],
-            "public_id": result["public_id"]
+            "url": build_media_url(path),
+            "path": path
         })
-
-    except Exception as e:
-        # Never log raw exception to response body in production
+    except ValueError as exc:
+        db.session.rollback()
         return jsonify({
             "success": False,
-            "message": "An error occurred while uploading file."
-        }), 500
+            "message": str(exc)
+        }), 400
+    except Exception:
+        db.session.rollback()
+        current_app.logger.error("Media upload failed.")
+        return jsonify({"success": False, "message": "An error occurred while uploading file."}), 500

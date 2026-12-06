@@ -57,6 +57,7 @@ class User(db.Model):
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     fcm_token = db.Column(db.String(255), nullable=True)
     theme_metadata = db.Column(db.Text, nullable=True)
+    interests = db.Column(db.Text, nullable=True)
 
     posts = db.relationship(
         "Post",
@@ -118,6 +119,14 @@ class User(db.Model):
     def set_password(self, password):
         self.password_hash = bcrypt.generate_password_hash(password).decode("utf-8")
 
+    def _interests_list(self):
+        import json
+        try:
+            value = json.loads(self.interests or "[]")
+            return value if isinstance(value, list) else []
+        except (TypeError, ValueError):
+            return []
+
     def check_password(self, password):
         return bcrypt.check_password_hash(self.password_hash, password)
 
@@ -158,8 +167,8 @@ class User(db.Model):
         from models.story import Story
 
         is_self = viewer_id == self.id
-        is_following = False
-        if viewer_id and viewer_id != self.id:
+        is_following = getattr(self, "_is_following", False)
+        if viewer_id and viewer_id != self.id and not hasattr(self, "_is_following"):
             is_following = self.is_followed_by(viewer_id)
 
         payload = {
@@ -170,6 +179,7 @@ class User(db.Model):
             "website": self.website or "",
             "location": self.location or "",
             "profile_pic": build_media_url(self.profile_pic),
+            "interests": self._interests_list(),
             "followers_count": getattr(self, '_followers_count', None) if getattr(self, '_followers_count', None) is not None else self.followers.count(),
             "following_count": getattr(self, '_following_count', None) if getattr(self, '_following_count', None) is not None else self.following.count(),
             "posts_count": getattr(self, '_posts_count', None) if getattr(self, '_posts_count', None) is not None else ((self.posts.count() if self.posts else 0) + (self.reels.count() if self.reels else 0)),
@@ -179,7 +189,7 @@ class User(db.Model):
             "is_following": is_following,
             "is_private": bool(self.is_private),
             "is_verified": bool(self.is_verified),
-            "can_message": self.can_receive_messages_from(viewer_id) if viewer_id else bool(self.allow_message_requests),
+            "can_message": (self._can_message_from_viewer if hasattr(self, "_can_message_from_viewer") else self.can_receive_messages_from(viewer_id)) if viewer_id else bool(self.allow_message_requests),
         }
 
         # Staff status is private account metadata and is needed only by the signed-in user.
@@ -223,15 +233,17 @@ class User(db.Model):
             payload["stories"] = []
 
             if can_view_posts:
-                payload["posts"] = [
-                    post.to_dict(current_user_id=viewer_id, include_comments=True)
-                    for post in self.posts.order_by(Post.created_at.desc()).all()
-                ]
+                from models.post import serialize_posts
+                payload["posts"] = serialize_posts(
+                    self.posts.order_by(Post.created_at.desc()).limit(50).all(),
+                    current_user_id=viewer_id,
+                    include_comments=False,
+                )
                 payload["stories"] = [
                     story.to_dict()
                     for story in self.stories.filter(Story.expires_at > datetime.utcnow())
                     .order_by(Story.created_at.desc())
-                    .all()
+                    .limit(50).all()
                 ]
 
         return payload

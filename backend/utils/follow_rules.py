@@ -177,18 +177,20 @@ def toggle_follow_user(current_user, target_user):
     return follow_user(current_user, target_user)
 
 
-def list_follow_requests_for_user(user_id):
-    incoming = (
-        FollowRequest.query.filter_by(receiver_id=user_id, status=FOLLOW_REQUEST_PENDING)
-        .order_by(FollowRequest.created_at.desc())
-        .all()
-    )
-    outgoing = (
-        FollowRequest.query.filter_by(sender_id=user_id, status=FOLLOW_REQUEST_PENDING)
-        .order_by(FollowRequest.created_at.desc())
-        .all()
-    )
-    return incoming, outgoing
+def list_follow_requests_for_user(user_id, incoming_cursor=None, outgoing_cursor=None, limit=30):
+    from utils.pagination import cursor_page
+    try:
+        incoming, incoming_next, _ = cursor_page(
+            FollowRequest.query.filter_by(receiver_id=user_id, status=FOLLOW_REQUEST_PENDING), FollowRequest,
+            default_limit=limit, max_limit=100, cursor_param="incoming_cursor",
+        )
+        outgoing, outgoing_next, _ = cursor_page(
+            FollowRequest.query.filter_by(sender_id=user_id, status=FOLLOW_REQUEST_PENDING), FollowRequest,
+            default_limit=limit, max_limit=100, cursor_param="outgoing_cursor",
+        )
+        return incoming, outgoing, incoming_next, outgoing_next
+    except ValueError:
+        raise
 
 
 def respond_to_follow_request(current_user, request_id, action):

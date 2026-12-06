@@ -37,10 +37,8 @@ def build_video_url(relative_path):
         return None
 
     normalized_path = relative_path.replace("\\", "/")
-    if has_request_context():
-        return url_for("static", filename=f"videos/{normalized_path}", _external=True)
-
-    return f"/static/videos/{normalized_path}"
+    from utils.image_handler import build_media_url
+    return build_media_url(f"videos/{normalized_path}")
 
 
 def delete_video(relative_path):
@@ -233,5 +231,5 @@ def process_uploaded_story_video(file_storage: FileStorage):
         if temp_path.exists():
             temp_path.unlink()
 
-    return f"stories/{output_video_path.name}"
+    return f"videos/stories/{output_video_path.name}"
 

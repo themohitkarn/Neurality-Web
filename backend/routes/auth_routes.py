@@ -2,9 +2,12 @@ import re
 from urllib.parse import urlsplit
 from datetime import datetime, timedelta, timezone
 from datetime import date
+from pathlib import Path
 
 from flask import Blueprint, current_app, g, jsonify, request
-from sqlalchemy import func, or_
+from sqlalchemy import bindparam, func, or_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy import inspect as sqlalchemy_inspect
 
 from extensions import db, limiter
 from models.user import User
@@ -29,6 +32,9 @@ def _get_payload():
 @limiter.limit("5 per minute")
 def signup():
     payload = _get_payload()
+    from utils.turnstile import verify_turnstile
+    if not verify_turnstile(payload):
+        return jsonify({"message": "Complete the security check and try again."}), 400
     username = (payload.get("username") or "").strip()
     email = (payload.get("email") or "").strip().lower()
     phone_number = (payload.get("phone_number") or "").strip()
@@ -37,6 +43,17 @@ def signup():
     birth_date_raw = (payload.get("birth_date") or "").strip()
     password = payload.get("password") or ""
     bio = (payload.get("bio") or "").strip()
+    import json
+    allowed_interests = {"art", "books", "design", "food", "gaming", "music", "nature", "photography", "sports", "technology", "travel", "wellness"}
+    try:
+        raw_interests = payload.get("interests", "[]")
+        submitted_interests = json.loads(raw_interests) if isinstance(raw_interests, str) else raw_interests
+        interests = sorted({str(item).lower() for item in submitted_interests if str(item).lower() in allowed_interests})[:8]
+        raw_suggestions = payload.get("suggested_user_ids", "[]")
+        submitted_suggestions = json.loads(raw_suggestions) if isinstance(raw_suggestions, str) else raw_suggestions
+        suggested_ids = list({int(item) for item in submitted_suggestions})[:10]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        interests, suggested_ids = [], []
 
     if not username or not email or not password:
         return jsonify({"message": "Username, email, and password are required."}), 400
@@ -61,8 +78,8 @@ def signup():
         return jsonify({"message": "A valid birth date is required."}), 400
     today = date.today()
     age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
-    if birth_date > today or age < 13:
-        return jsonify({"message": "You must be at least 13 years old to create an account."}), 400
+    if birth_date > today or age < 18:
+        return jsonify({"message": "You must be at least 18 years old to create an account."}), 400
 
     signup_identifier = phone_number or email
     verification = OtpVerification.query.filter_by(
@@ -94,10 +111,16 @@ def signup():
             return jsonify({"message": str(exc)}), 400
 
     try:
-        user = User(username=username, email=email, phone_number=phone_number or None, full_name=full_name or None, bio=bio or None, profile_pic=profile_pic_path)
+        user = User(username=username, email=email, phone_number=phone_number or None, full_name=full_name or None, bio=bio or None, profile_pic=profile_pic_path, interests=json.dumps(interests))
         user.set_password(password)
         db.session.add(user)
         db.session.flush()
+
+        if suggested_ids:
+            from models.associations import followers as followers_table
+            suggested = User.query.filter(User.id.in_(suggested_ids), User.is_private.is_(False)).all()
+            for suggested_user in suggested:
+                db.session.execute(followers_table.insert().values(follower_id=user.id, followed_id=suggested_user.id))
 
         client_ip = get_client_ip()
         user_agent = request.headers.get("User-Agent", "")
@@ -119,6 +142,14 @@ def signup():
         refresh_token = generate_refresh_token_in_db(user.id, session_id=session.id)
 
         db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        if profile_pic_path:
+            try:
+                delete_image(profile_pic_path)
+            except Exception:
+                pass
+        return jsonify({"message": "That username, email, or phone number is already in use."}), 409
     except Exception:
         db.session.rollback()
         current_app.logger.error("Signup failed due to an internal error.")
@@ -160,6 +191,9 @@ def get_client_ip():
 @limiter.limit("5 per minute")
 def login():
     payload = _get_payload()
+    from utils.turnstile import verify_turnstile
+    if not verify_turnstile(payload):
+        return jsonify({"message": "Complete the security check and try again."}), 400
     identifier = (payload.get("identifier") or payload.get("email") or "").strip()
     password = payload.get("password") or ""
 
@@ -168,7 +202,9 @@ def login():
 
     users = User.query.filter(
         or_(func.lower(User.email) == identifier.lower(), func.lower(User.username) == identifier.lower(), User.phone_number == identifier)
-    ).all()
+    ).limit(2).all()
+    if len(users) > 1:
+        return jsonify({"message": "This login identifier matches multiple accounts. Contact support to resolve it."}), 409
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     MAX_FAILED_ATTEMPTS = 10
@@ -281,10 +317,134 @@ def login():
         )
     return response
 
+
+@auth_bp.post("/google-login")
+@limiter.limit("10 per minute")
+def google_login():
+    payload = _get_payload()
+    from utils.turnstile import verify_turnstile
+    if not verify_turnstile(payload):
+        return jsonify({"message": "Complete the security check and try again."}), 400
+    id_token = (payload.get("id_token") or "").strip()
+    if not id_token:
+        return jsonify({"message": "Google sign-in token is required."}), 400
+    from utils.notifications import init_firebase
+    if not init_firebase():
+        return jsonify({"message": "Google sign-in is not configured on this server."}), 503
+    try:
+        from firebase_admin import auth as firebase_auth
+        claims = firebase_auth.verify_id_token(id_token, check_revoked=True)
+    except Exception:
+        return jsonify({"message": "Google sign-in could not be verified."}), 401
+    email = (claims.get("email") or "").strip().lower()
+    if not email or not claims.get("email_verified"):
+        return jsonify({"message": "Use a verified Google email address."}), 401
+    user = User.query.filter(func.lower(User.email) == email).first()
+    if not user:
+        return jsonify({"message": "No account uses this Google email. Create an account first."}), 404
+
+    client_ip = get_client_ip()
+    session = DeviceSession(user_id=user.id, ip_address=client_ip,
+                            user_agent=request.headers.get("User-Agent", ""),
+                            device_name=parse_device_name(request.headers.get("User-Agent", "")),
+                            location=get_device_location(client_ip))
+    user.last_ip = client_ip
+    user.last_login = datetime.utcnow()
+    db.session.add(session)
+    db.session.commit()
+    response = jsonify({"message": "Login successful.", "token": generate_access_token(user.id, session_id=session.id),
+                        "user": user.to_dict(viewer_id=user.id, include_email=True, include_settings=True)})
+    refresh_token = generate_refresh_token_in_db(user.id, session_id=session.id)
+    if refresh_token:
+        response.set_cookie("refresh_token", refresh_token, httponly=True, secure=True, samesite="None", max_age=30 * 24 * 60 * 60)
+    return response
+
+
+@auth_bp.post("/google-signup")
+@limiter.limit("5 per minute")
+def google_signup():
+    payload = _get_payload()
+    from utils.turnstile import verify_turnstile
+    if not verify_turnstile(payload):
+        return jsonify({"message": "Complete the security check and try again."}), 400
+    id_token = (payload.get("id_token") or "").strip()
+    username = (payload.get("username") or "").strip()
+    birth_date_raw = (payload.get("birth_date") or "").strip()
+    if not id_token or not username or not birth_date_raw:
+        return jsonify({"message": "Google token, username, and birth date are required."}), 400
+    if not re.fullmatch(r"[A-Za-z0-9._]{3,30}", username) or username.lower() in {"admin", "administrator", "support", "help", "root", "api", "security"}:
+        return jsonify({"message": "Choose a username with 3–30 letters, numbers, dots, or underscores."}), 400
+    try:
+        birth_date = date.fromisoformat(birth_date_raw)
+    except ValueError:
+        return jsonify({"message": "A valid birth date is required."}), 400
+    today = date.today()
+    age = today.year - birth_date.year - ((today.month, today.day) < (birth_date.month, birth_date.day))
+    if birth_date > today or age < 18:
+        return jsonify({"message": "You must be at least 18 years old to create an account."}), 400
+    from utils.notifications import init_firebase
+    if not init_firebase():
+        return jsonify({"message": "Google sign-in is not configured on this server."}), 503
+    try:
+        from firebase_admin import auth as firebase_auth
+        claims = firebase_auth.verify_id_token(id_token, check_revoked=True)
+    except Exception:
+        return jsonify({"message": "Google sign-in could not be verified."}), 401
+    email = (claims.get("email") or "").strip().lower()
+    if not email or not claims.get("email_verified"):
+        return jsonify({"message": "Use a verified Google email address."}), 401
+    if User.query.filter(func.lower(User.email) == email).first():
+        return jsonify({"message": "An account already uses this Google email. Log in instead."}), 409
+    if User.query.filter(func.lower(User.username) == username.lower()).first():
+        return jsonify({"message": "That username is already in use."}), 409
+    user = User(username=username, email=email, full_name=(claims.get("name") or "")[:120] or None)
+    import json
+    allowed_interests = {"art", "books", "design", "food", "gaming", "music", "nature", "photography", "sports", "technology", "travel", "wellness"}
+    interests = sorted({str(item).lower() for item in (payload.get("interests") or []) if str(item).lower() in allowed_interests})[:8]
+    try:
+        suggested_ids = list({int(item) for item in (payload.get("suggested_user_ids") or [])})[:10]
+    except (TypeError, ValueError):
+        suggested_ids = []
+    user.interests = json.dumps(interests)
+    import secrets
+    user.set_password(secrets.token_urlsafe(48))
+    db.session.add(user)
+    try:
+        db.session.flush()
+        if suggested_ids:
+            from models.associations import followers as followers_table
+            suggested = User.query.filter(User.id.in_(suggested_ids), User.is_private.is_(False)).all()
+            for suggested_user in suggested:
+                db.session.execute(followers_table.insert().values(follower_id=user.id, followed_id=suggested_user.id))
+        client_ip = get_client_ip()
+        session = DeviceSession(user_id=user.id, ip_address=client_ip,
+                                user_agent=request.headers.get("User-Agent", ""),
+                                device_name=parse_device_name(request.headers.get("User-Agent", "")),
+                                location=get_device_location(client_ip))
+        db.session.add(session)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"message": "That username or email is already in use."}), 409
+    except Exception:
+        db.session.rollback()
+        current_app.logger.error("Google signup failed due to an internal error.")
+        return jsonify({"message": "Unable to create account. Please try again."}), 500
+    refresh_token = generate_refresh_token_in_db(user.id, session_id=session.id)
+    db.session.commit()
+    response = jsonify({"message": "Signup successful.", "token": generate_access_token(user.id, session_id=session.id),
+                        "user": user.to_dict(viewer_id=user.id, include_email=True, include_settings=True)})
+    if refresh_token:
+        response.set_cookie("refresh_token", refresh_token, httponly=True, secure=True, samesite="None", max_age=30 * 24 * 60 * 60)
+    return response, 201
+
 @auth_bp.post("/login-verify")
 @limiter.limit("5 per minute")
 def login_verify():
     payload = _get_payload()
+    from utils.turnstile import verify_turnstile
+    if not verify_turnstile(payload):
+        return jsonify({"message": "Complete the security check and try again."}), 400
     identifier = (payload.get("identifier") or "").strip()
     otp = (payload.get("otp") or "").strip()
     
@@ -427,8 +587,152 @@ def delete_account():
     if not g.current_user.check_password(password):
         return jsonify({"message": "Password is incorrect."}), 401
 
-    db.session.delete(g.current_user)
-    db.session.commit()
+    user_id = g.current_user.id
+    from models.post import Post
+    from models.story import Story
+    from models.reel import Reel
+    from models.social import PostImage, StoryHighlight
+    from models.media_asset import MediaAsset
+    from utils.image_handler import delete_image
+    from utils.video_handler import delete_video
+
+    media_paths = {g.current_user.profile_pic}
+    media_paths.update(asset.media_key for asset in MediaAsset.query.filter_by(owner_id=user_id).all())
+    user_posts = Post.query.filter_by(user_id=user_id).all()
+    user_stories = Story.query.filter_by(user_id=user_id).all()
+    user_reels = Reel.query.filter_by(user_id=user_id).all()
+    cloudinary_video_ids = [reel.cloudinary_public_id for reel in user_reels if reel.cloudinary_public_id]
+    post_ids = [post.id for post in user_posts]
+    story_ids = [story.id for story in user_stories]
+    reel_ids = [reel.id for reel in user_reels]
+    for post in user_posts:
+        media_paths.update((post.image_path, post.audio_path))
+        media_paths.update(image.image_path for image in PostImage.query.filter_by(post_id=post.id).all())
+    for story in user_stories:
+        media_paths.add(story.image_path)
+    for reel in user_reels:
+        media_paths.update((reel.video_path, reel.thumbnail_path))
+    media_paths.update(
+        item.cover_image
+        for item in StoryHighlight.query.filter_by(user_id=user_id).all()
+        if item.cover_image
+    )
+
+    stage = "children"
+    try:
+        # Clear children that may not be represented by SQLAlchemy relationships.
+        child_refs = {
+            "posts": {"post_id": post_ids},
+            "stories": {"story_id": story_ids},
+            "reels": {"reel_id": reel_ids},
+        }
+        inspector = sqlalchemy_inspect(db.engine)
+        preparer = db.engine.dialect.identifier_preparer
+        for parent_table, foreign_keys in child_refs.items():
+            parent_ids = next(iter(foreign_keys.values()))
+            if not parent_ids:
+                continue
+            for table_name in inspector.get_table_names():
+                if table_name == parent_table:
+                    continue
+                for fk in inspector.get_foreign_keys(table_name):
+                    if fk.get("referred_table") == parent_table:
+                        for column_name in fk.get("constrained_columns", []):
+                            table_sql = preparer.quote(table_name)
+                            column_sql = preparer.quote(column_name)
+                            db.session.execute(
+                                db.text(f"DELETE FROM {table_sql} WHERE {column_sql} IN :ids").bindparams(
+                                    bindparam("ids", expanding=True)
+                                ),
+                                {"ids": parent_ids},
+                            )
+
+        stage = "user references"
+        from models.social import Notification
+        notifications = Notification.query.filter(or_(Notification.user_id == user_id, Notification.actor_id == user_id)).all()
+        for notification in notifications:
+            db.session.delete(notification)
+        db.session.flush()
+        # Delete every row in this database with a declared foreign key to the user,
+        # including Prisma-backed conversations/messages when they share DATABASE_URL.
+        orm_cascade_tables = {"posts", "comments", "stories", "reels", "device_sessions"}
+        user_reference_columns = []
+        for table_name in inspector.get_table_names():
+            if table_name == "users" or table_name in orm_cascade_tables:
+                continue
+            table_foreign_keys = inspector.get_foreign_keys(table_name)
+            for fk in table_foreign_keys:
+                if fk.get("referred_table") == "users":
+                    for column_name in fk.get("constrained_columns", []):
+                        user_reference_columns.append((table_name, column_name))
+                        table_sql = preparer.quote(table_name)
+                        column_sql = preparer.quote(column_name)
+                        db.session.execute(
+                            db.text(f"DELETE FROM {table_sql} WHERE {column_sql} = :user_id"),
+                            {"user_id": user_id},
+                        )
+
+        stage = "delete account row"
+        # Bulk deletes above bypass ORM synchronization. Detach stale child rows so
+        # loaded backrefs do not turn the deletion into nullable FK updates.
+        db.session.expunge_all()
+        account = db.session.get(User, user_id)
+        db.session.delete(account)
+        db.session.flush()
+        # Flush ORM cascades, then sweep again so external tables such as the
+        # realtime service's messages cannot survive ORM-side side effects.
+        for table_name, column_name in user_reference_columns:
+            table_sql = preparer.quote(table_name)
+            column_sql = preparer.quote(column_name)
+            db.session.execute(
+                db.text(f"DELETE FROM {table_sql} WHERE {column_sql} = :user_id"),
+                {"user_id": user_id},
+            )
+        db.session.commit()
+    except Exception as exc:
+        failed_statement = getattr(exc, "statement", "") or ""
+        failed_table_match = re.search(r"\b(?:DELETE FROM|UPDATE)\s+[\"`]?([A-Za-z_]+)", failed_statement, re.IGNORECASE)
+        failed_table = failed_table_match.group(1) if failed_table_match else "unknown"
+        db.session.rollback()
+        current_app.logger.error("Account deletion failed at %s on %s (%s).", stage, failed_table, type(exc).__name__)
+        return jsonify({"message": "Unable to delete account. Please try again."}), 500
+
+    cloudinary_images = []
+    for media_path in media_paths:
+        if not media_path:
+            continue
+        if str(media_path).startswith("https://res.cloudinary.com/"):
+            cloudinary_images.append(str(media_path))
+            continue
+        if str(media_path).startswith(("http://", "https://")):
+            continue
+        try:
+            if str(media_path).startswith("videos/") or Path(str(media_path)).suffix.lower() in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp", ".ogv"}:
+                delete_video(str(media_path).removeprefix("videos/"))
+            else:
+                delete_image(str(media_path))
+        except OSError:
+            current_app.logger.warning("Could not remove an account media file.")
+    for public_id in cloudinary_video_ids:
+        try:
+            from utils.cloudinary_handler import delete_video_from_cloudinary
+            delete_video_from_cloudinary(public_id)
+        except Exception:
+            current_app.logger.warning("Could not remove an account video from remote storage.")
+    for remote_url in cloudinary_images:
+        try:
+            from urllib.parse import urlsplit
+            parts = urlsplit(remote_url).path.split("/")
+            upload_index = parts.index("upload")
+            public_parts = parts[upload_index + 1:]
+            if public_parts and re.fullmatch(r"v\d+", public_parts[0]):
+                public_parts = public_parts[1:]
+            if public_parts:
+                public_id = re.sub(r"\.[A-Za-z0-9]+$", "", "/".join(public_parts))
+                import cloudinary.uploader
+                cloudinary.uploader.destroy(public_id, resource_type="image")
+        except Exception:
+            current_app.logger.warning("Could not remove an account image from remote storage.")
     return jsonify({"message": "Account deleted successfully."})
 
 
@@ -501,6 +805,9 @@ def username_availability():
 @limiter.limit("5 per minute")
 def send_otp():
     payload = _get_payload()
+    from utils.turnstile import verify_turnstile
+    if not verify_turnstile(payload):
+        return jsonify({"message": "Complete the security check and try again."}), 400
     identifier = (payload.get("identifier") or "").strip().lower()
     purpose = (payload.get("purpose") or "signup").strip().lower()
 
@@ -526,6 +833,9 @@ def send_otp():
 @limiter.limit("10 per minute")
 def verify_otp():
     payload = _get_payload()
+    from utils.turnstile import verify_turnstile
+    if not verify_turnstile(payload):
+        return jsonify({"message": "Complete the security check and try again."}), 400
     identifier = (payload.get("identifier") or "").strip().lower()
     otp = (payload.get("otp") or "").strip()
     purpose = (payload.get("purpose") or "signup").strip().lower()
@@ -613,7 +923,7 @@ def reset_password():
 @auth_bp.get("/sessions")
 @token_required
 def get_sessions():
-    sessions = DeviceSession.query.filter_by(user_id=g.current_user.id).order_by(DeviceSession.last_active.desc()).all()
+    sessions = DeviceSession.query.filter_by(user_id=g.current_user.id).order_by(DeviceSession.last_active.desc()).limit(100).all()
     current_session_id = getattr(g, "current_session_id", None)
     return jsonify([
         {

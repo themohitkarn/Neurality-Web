@@ -102,9 +102,9 @@ def toggle_block(user_id):
         db.session.add(block)
 
         # Also unfollow each other
-        if target in g.current_user.following.all():
+        if g.current_user.following.filter(User.id == target.id).first():
             g.current_user.following.remove(target)
-        if g.current_user in target.following.all():
+        if target.following.filter(User.id == g.current_user.id).first():
             target.following.remove(g.current_user)
 
         db.session.commit()
@@ -114,7 +114,14 @@ def toggle_block(user_id):
 @social_bp.get("/blocked")
 @token_required
 def list_blocked():
-    blocked = BlockedUser.query.filter_by(blocker_id=g.current_user.id).all()
+    from utils.pagination import cursor_page
+    try:
+        blocked, next_cursor, limit = cursor_page(
+            BlockedUser.query.filter_by(blocker_id=g.current_user.id), BlockedUser,
+            default_limit=30, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
     users = []
     for b in blocked:
         from utils.image_handler import build_media_url
@@ -123,7 +130,7 @@ def list_blocked():
             "username": b.blocked.username,
             "profile_pic": build_media_url(b.blocked.profile_pic),
         })
-    return jsonify({"blocked_users": users})
+    return jsonify({"blocked_users": users, "next_cursor": next_cursor, "has_next": next_cursor is not None, "limit": limit})
 
 
 # ─── Report System ───

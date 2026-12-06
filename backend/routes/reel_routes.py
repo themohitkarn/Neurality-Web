@@ -8,8 +8,8 @@ from models.reel_view import ReelView
 from models.user import User
 from models.social import BlockedUser, HiddenContent
 from utils.jwt_helper import token_required
-from utils.video_handler import delete_video
-from utils.cloudinary_handler import upload_video_to_cloudinary, delete_video_from_cloudinary
+from utils.video_handler import delete_video, process_uploaded_video
+from utils.cloudinary_handler import delete_video_from_cloudinary
 
 
 reel_bp = Blueprint("reels", __name__)
@@ -33,14 +33,12 @@ def upload_reel():
         return jsonify({"message": "A video file is required for reels."}), 400
 
     try:
-        # Upload directly to Cloudinary
-        upload_data = upload_video_to_cloudinary(video)
+        upload_data = process_uploaded_video(video)
         
         reel = Reel(
             user_id=g.current_user.id,
-            video_path=upload_data["video_url"],
-            thumbnail_path=upload_data["thumbnail_url"],
-            cloudinary_public_id=upload_data["public_id"],
+            video_path=upload_data["video_path"],
+            thumbnail_path=upload_data["thumbnail_path"],
             width=int(width) if width else None,
             height=int(height) if height else None,
             aspect_ratio=aspect_ratio,
@@ -51,12 +49,12 @@ def upload_reel():
         )
         db.session.add(reel)
         db.session.commit()
-    except Exception as exc:
+    except Exception:
         db.session.rollback()
-        # Cleanup if something failed after upload
         if 'upload_data' in locals():
-            delete_video_from_cloudinary(upload_data["public_id"])
-        return jsonify({"message": f"Unable to upload reel: {exc}"}), 500
+            delete_video(upload_data.get("video_path"))
+            delete_video(upload_data.get("thumbnail_path"))
+        return jsonify({"message": "Unable to upload reel. Check that media processing is available."}), 400
 
     return jsonify({"message": "Reel uploaded successfully.", "reel": reel.to_dict(g.current_user.id)}), 201
 
@@ -164,67 +162,49 @@ def update_watch_progress(reel_id):
 @reel_bp.route("/feed", methods=["GET", "OPTIONS"])
 @token_required
 def get_reel_feed():
-    page = max(int(request.args.get("page", 1)), 1)
-    per_page = min(max(int(request.args.get("per_page", 6)), 1), 12)
+    from utils.pagination import cursor_page
 
     from models.associations import followers as followers_table
-    following_ids = [r[0] for r in db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id).all()]
-    feed_user_ids = following_ids + [g.current_user.id]
+    following_ids = db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id)
 
     # Filter out blocked/blocking users and hidden reels
-    blocked_ids = [b.blocked_id for b in BlockedUser.query.filter_by(blocker_id=g.current_user.id).all()]
-    blocker_ids = [b.blocker_id for b in BlockedUser.query.filter_by(blocked_id=g.current_user.id).all()]
-    exclude_user_ids = set(blocked_ids + blocker_ids)
+    blocked_ids = db.session.query(BlockedUser.blocked_id).filter_by(blocker_id=g.current_user.id)
+    blocker_ids = db.session.query(BlockedUser.blocker_id).filter_by(blocked_id=g.current_user.id)
 
-    hidden_reel_ids = [h.reel_id for h in HiddenContent.query.filter_by(user_id=g.current_user.id).filter(HiddenContent.reel_id.isnot(None)).all()]
+    hidden_reel_ids = db.session.query(HiddenContent.reel_id).filter_by(user_id=g.current_user.id).filter(HiddenContent.reel_id.isnot(None))
 
     query = Reel.query
-    if exclude_user_ids:
-        query = query.filter(~Reel.user_id.in_(exclude_user_ids))
-    if hidden_reel_ids:
-        query = query.filter(~Reel.id.in_(hidden_reel_ids))
+    query = query.filter(~Reel.user_id.in_(blocked_ids)).filter(~Reel.user_id.in_(blocker_ids))
+    query = query.filter(~Reel.id.in_(hidden_reel_ids))
 
-    if feed_user_ids:
-        # Keep feed limited to following and self, but exclude blocked/hidden
-        query_filtered = query.filter(Reel.user_id.in_(feed_user_ids))
-        if db.session.query(query_filtered.exists()).scalar():
-            query = query_filtered
-        else:
-            # Fallback to general public feed
-            query = query.join(User, Reel.user_id == User.id).filter(
-                or_(User.is_private.is_(False), User.id.in_(feed_user_ids))
-            )
-            if exclude_user_ids:
-                query = query.filter(~Reel.user_id.in_(exclude_user_ids))
-            if hidden_reel_ids:
-                query = query.filter(~Reel.id.in_(hidden_reel_ids))
+    # Keep feed limited to following and self; fall back to public content when empty.
+    query_filtered = query.filter(or_(Reel.user_id == g.current_user.id, Reel.user_id.in_(following_ids)))
+    if db.session.query(query_filtered.exists()).scalar():
+        query = query_filtered
     else:
         query = query.join(User, Reel.user_id == User.id).filter(
-            or_(User.is_private.is_(False), User.id.in_(feed_user_ids))
+            or_(User.is_private.is_(False), User.id == g.current_user.id, User.id.in_(following_ids))
         )
-        if exclude_user_ids:
-            query = query.filter(~Reel.user_id.in_(exclude_user_ids))
-        if hidden_reel_ids:
-            query = query.filter(~Reel.id.in_(hidden_reel_ids))
 
     from sqlalchemy.orm import joinedload
     query = query.options(joinedload(Reel.author))
 
-    pagination = query.order_by(Reel.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
+    try:
+        items, next_cursor, per_page = cursor_page(query, Reel, default_limit=6, max_limit=50)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
 
     return jsonify({
-        "reels": [reel.to_dict(current_user_id=g.current_user.id) for reel in pagination.items],
-        "page": page,
+        "reels": [reel.to_dict(current_user_id=g.current_user.id) for reel in items],
         "per_page": per_page,
-        "total": pagination.total,
-        "has_next": pagination.has_next,
+        "has_next": next_cursor is not None,
+        "next_cursor": next_cursor,
     })
 
 @reel_bp.route("/user/<int:user_id>", methods=["GET", "OPTIONS"])
 @token_required
 def get_user_reels(user_id):
-    page = max(int(request.args.get("page", 1)), 1)
-    per_page = min(max(int(request.args.get("per_page", 9)), 1), 18)
+    from utils.pagination import cursor_page
 
     user = db.session.get(User, user_id)
     if not user:
@@ -236,14 +216,16 @@ def get_user_reels(user_id):
         if not is_following:
             return jsonify({"reels": [], "message": "This account is private."}), 403
 
-    pagination = Reel.query.filter_by(user_id=user_id).order_by(Reel.created_at.desc()).paginate(page=page, per_page=per_page, error_out=False)
+    try:
+        items, next_cursor, per_page = cursor_page(Reel.query.filter_by(user_id=user_id), Reel, default_limit=9, max_limit=50)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
 
     return jsonify({
-        "reels": [reel.to_dict(current_user_id=g.current_user.id) for reel in pagination.items],
-        "page": page,
+        "reels": [reel.to_dict(current_user_id=g.current_user.id) for reel in items],
         "per_page": per_page,
-        "total": pagination.total,
-        "has_next": pagination.has_next,
+        "has_next": next_cursor is not None,
+        "next_cursor": next_cursor,
     })
 
 @reel_bp.route("/<int:reel_id>", methods=["DELETE", "OPTIONS"])

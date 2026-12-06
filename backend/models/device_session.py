@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from extensions import db
 
 class DeviceSession(db.Model):
@@ -14,6 +14,7 @@ class DeviceSession(db.Model):
     last_active = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     refresh_token = db.Column(db.String(255), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    expires_at = db.Column(db.DateTime, nullable=False, default=lambda: datetime.utcnow() + timedelta(days=30), index=True)
 
     user = db.relationship("User", backref=db.backref("device_sessions", lazy="dynamic", cascade="all, delete-orphan"))
 

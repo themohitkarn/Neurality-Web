@@ -7,7 +7,7 @@ import Avatar from "./Avatar";
 
 
 const navItems = [
-  { to: "/", label: "Orbit", icon: Home },
+  { to: "/home", label: "Orbit", icon: Home },
   { to: "/stalk", label: "Stalk", icon: Search },
   { to: "/drop", label: "Drop", icon: PlusSquare, isCreate: true },
   { to: "/beat", label: "Beats", icon: Film },

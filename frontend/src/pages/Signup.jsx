@@ -4,7 +4,9 @@ import { useNavigate } from "react-router-dom";
 
 import AuthShell from "../components/AuthShell";
 import { useAuth } from "../context/AuthContext";
-import { authApi, getErrorMessage } from "../services/api";
+import { authApi, getErrorMessage, userApi } from "../services/api";
+import TurnstileWidget from "../components/TurnstileWidget";
+import { googleAuthConfigured, signInWithGoogle } from "../services/googleAuth";
 
 const STORAGE_KEY = "neurality_signup_progress";
 const emptyForm = { username: "", full_name: "", birth_date: "", password: "", bio: "" };
@@ -18,7 +20,8 @@ function readProgress() {
 }
 
 export default function Signup() {
-  const { signup } = useAuth();
+  document.title = "Create your account | Neurality";
+  const { signup, googleSignup } = useAuth();
   const navigate = useNavigate();
   const [progress] = useState(readProgress);
   const [step, setStep] = useState(progress.step || 1);
@@ -32,6 +35,16 @@ export default function Signup() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [resendRemaining, setResendRemaining] = useState(0);
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaVersion, setCaptchaVersion] = useState(0);
+  const interestChoices = ["art", "books", "design", "food", "gaming", "music", "nature", "photography", "sports", "technology", "travel", "wellness"];
+  const [interests, setInterests] = useState(progress.interests || []);
+  const [suggestedUsers, setSuggestedUsers] = useState([]);
+  const [selectedSuggestions, setSelectedSuggestions] = useState([]);
+  const [googleMode, setGoogleMode] = useState(false);
+  const [googleToken, setGoogleToken] = useState("");
+  const [googleUsername, setGoogleUsername] = useState("");
+  const [googleBirthDate, setGoogleBirthDate] = useState("");
 
   useEffect(() => {
     try {
@@ -40,11 +53,17 @@ export default function Signup() {
         step,
         verificationId,
         form: { username: form.username, full_name: form.full_name, bio: form.bio },
+        interests,
       }));
     } catch {
       // Signup remains usable when storage is unavailable.
     }
-  }, [identifier, step, verificationId, form.username, form.full_name, form.bio]);
+  }, [identifier, step, verificationId, form.username, form.full_name, form.bio, interests]);
+
+  useEffect(() => {
+    if ((!googleMode && step !== 4) || suggestedUsers.length) return;
+    userApi.onboardingSuggestions().then(({ data }) => setSuggestedUsers(data.users || [])).catch(() => setSuggestedUsers([]));
+  }, [googleMode, step, suggestedUsers.length]);
 
   useEffect(() => {
     if (resendRemaining <= 0) return undefined;
@@ -72,7 +91,8 @@ export default function Signup() {
 
   const requestOtp = async () => {
     await authApi.checkIdentity({ identifier, action: "signup" });
-    await authApi.sendOtp({ identifier, purpose: "signup" });
+    await authApi.sendOtp({ identifier, purpose: "signup", captcha_token: captchaToken });
+    setCaptchaToken("");
     setResendRemaining(60);
     setStep(2);
   };
@@ -94,6 +114,7 @@ export default function Signup() {
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      setCaptchaVersion((version) => version + 1);
       setSubmitting(false);
     }
   };
@@ -103,13 +124,15 @@ export default function Signup() {
     setSubmitting(true);
     setError("");
     try {
-      const response = await authApi.verifyOtp({ identifier, otp, purpose: "signup" });
+      const response = await authApi.verifyOtp({ identifier, otp, purpose: "signup", captcha_token: captchaToken });
+      setCaptchaToken("");
       setVerificationId(response.data.verification_id);
       setOtp("");
       setStep(3);
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      setCaptchaVersion((version) => version + 1);
       setSubmitting(false);
     }
   };
@@ -146,14 +169,19 @@ export default function Signup() {
       payload.append("password", form.password);
       payload.append("bio", skipProfile ? "" : form.bio);
       payload.append("verification_id", verificationId);
+      payload.append("captcha_token", captchaToken);
+      payload.append("interests", JSON.stringify(interests));
+      payload.append("suggested_user_ids", JSON.stringify(selectedSuggestions));
       if (profilePic && !skipProfile) payload.append("profile_pic", profilePic);
 
       await signup(payload);
+      setCaptchaToken("");
       sessionStorage.removeItem(STORAGE_KEY);
-      navigate("/", { replace: true });
+      navigate("/home", { replace: true });
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      setCaptchaVersion((version) => version + 1);
       setSubmitting(false);
     }
   };
@@ -161,6 +189,35 @@ export default function Signup() {
   const handleFinalSignup = async (event) => {
     event.preventDefault();
     await createAccount(false);
+  };
+
+  const startGoogleSignup = async () => {
+    setSubmitting(true);
+    setError("");
+    try {
+      setGoogleToken(await signInWithGoogle());
+      setGoogleMode(true);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const finishGoogleSignup = async (event) => {
+    event.preventDefault();
+    setSubmitting(true);
+    setError("");
+    try {
+      await googleSignup({ id_token: googleToken, username: googleUsername, birth_date: googleBirthDate, captcha_token: captchaToken, interests, suggested_user_ids: selectedSuggestions });
+      navigate("/home", { replace: true });
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setCaptchaToken("");
+      setCaptchaVersion((version) => version + 1);
+      setSubmitting(false);
+    }
   };
 
   const back = (target) => {
@@ -177,6 +234,20 @@ export default function Signup() {
       footerLink={step === 1 ? "/login" : ""}
       footerLabel={step === 1 ? "Log in" : ""}
     >
+      {googleMode ? <section className="animate-slide-up">
+        <button type="button" onClick={() => { setGoogleMode(false); setError(""); }} className="mb-4 inline-flex items-center gap-1 text-sm font-medium" style={{ color: "var(--text-muted)" }}><ArrowLeft size={16}/> Back</button>
+        <h1 className="text-2xl font-bold" style={{ color: "var(--text-primary)" }}>Finish your account</h1>
+        <p className="mt-2 text-sm" style={{ color: "var(--text-muted)" }}>Choose a username and confirm you are 18 or older to continue with Google.</p>
+        <form onSubmit={finishGoogleSignup} className="mt-6 space-y-4">
+          <div><label htmlFor="google-username" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Username</label><input id="google-username" value={googleUsername} onChange={(event) => setGoogleUsername(event.target.value)} className="field" minLength={3} maxLength={30} autoComplete="username" required /></div>
+          <div><label htmlFor="google-birthday" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Birthday</label><input id="google-birthday" type="date" value={googleBirthDate} onChange={(event) => setGoogleBirthDate(event.target.value)} className="field" max={new Date().toISOString().slice(0, 10)} required /><p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>Birthday is checked and not stored.</p></div>
+          <fieldset><legend className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Choose interests (optional)</legend><div className="flex flex-wrap gap-2">{interestChoices.map((interest) => <button key={interest} type="button" aria-pressed={interests.includes(interest)} onClick={() => setInterests((items) => items.includes(interest) ? items.filter((item) => item !== interest) : [...items, interest].slice(0, 8))} className="rounded-full border px-3 py-1.5 text-xs capitalize" style={{ borderColor: interests.includes(interest) ? "var(--accent)" : "var(--border)", color: interests.includes(interest) ? "var(--accent)" : "var(--text-secondary)" }}>{interest}</button>)}</div></fieldset>
+          {suggestedUsers.length > 0 && <fieldset><legend className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Suggested follows (optional)</legend><div className="grid gap-2 sm:grid-cols-2">{suggestedUsers.slice(0, 6).map((suggestion) => <label key={suggestion.id} className="flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border p-3" style={{ borderColor: selectedSuggestions.includes(suggestion.id) ? "var(--accent)" : "var(--border)" }}><input type="checkbox" checked={selectedSuggestions.includes(suggestion.id)} onChange={() => setSelectedSuggestions((ids) => ids.includes(suggestion.id) ? ids.filter((id) => id !== suggestion.id) : [...ids, suggestion.id].slice(0, 10))}/><span className="truncate text-sm">@{suggestion.username}</span></label>)}</div></fieldset>}
+          <TurnstileWidget key={`google-signup-captcha-${captchaVersion}`} onToken={setCaptchaToken}/>
+          {error && <div role="alert" className="rounded-xl px-4 py-3 text-sm" style={{ background: "rgba(239,68,68,0.1)", color: "#f87171" }}>{error}</div>}
+          <button type="submit" disabled={submitting || (Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY) && !captchaToken)} className="btn-primary w-full">{submitting ? "Creating…" : "Create account with Google"}<ArrowRight size={16}/></button>
+        </form>
+      </section> : <>
       <div className="mb-6 flex items-center gap-2" aria-label={`Signup step ${step} of 4`}>
         {[1, 2, 3, 4].map((item) => (
           <span key={item} className="h-1.5 flex-1 rounded-full" style={{ background: item <= step ? "var(--accent)" : "var(--border)" }} />
@@ -202,9 +273,11 @@ export default function Signup() {
               <p className="mt-1 text-xs" aria-live="polite" style={{ color: form.password.length >= 12 ? "#22c55e" : "var(--text-muted)" }}>{form.password.length >= 12 ? "Password length looks good." : "Use at least 12 characters."}</p>
             </div>
             {error && <div role="alert" className="rounded-xl px-4 py-3 text-sm" style={{ background: "rgba(239,68,68,0.1)", color: "#f87171" }}>{error}</div>}
-            <button type="submit" disabled={submitting} className="btn-primary w-full">{submitting ? "Sending code…" : "Sign up"}<ArrowRight size={16} /></button>
+            <TurnstileWidget key={`signup-send-captcha-${captchaVersion}`} onToken={setCaptchaToken} />
+            <button type="submit" disabled={submitting || (Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY) && !captchaToken)} className="btn-primary w-full">{submitting ? "Sending code…" : "Sign up"}<ArrowRight size={16} /></button>
             <p className="text-center text-xs" style={{ color: "var(--text-muted)" }}>By signing up, you agree to our Terms and Privacy Policy.</p>
           </form>
+          {googleAuthConfigured && <button type="button" onClick={startGoogleSignup} disabled={submitting} className="btn-secondary mt-3 w-full">Continue with Google</button>}
         </section>
       )}
 
@@ -216,10 +289,11 @@ export default function Signup() {
           <form onSubmit={handleVerifyOtp} className="mt-6 space-y-4">
             <label htmlFor="signup-otp" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Verification code</label>
             <input id="signup-otp" value={otp} onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))} className="field text-center text-2xl tracking-widest" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" placeholder="••••••" required autoFocus />
+            <TurnstileWidget key={`signup-verify-captcha-${captchaVersion}`} onToken={setCaptchaToken} />
             {error && <div role="alert" className="rounded-xl px-4 py-3 text-sm" style={{ background: "rgba(239,68,68,0.1)", color: "#f87171" }}>{error}</div>}
-            <button type="submit" disabled={submitting || otp.length !== 6} className="btn-primary w-full">{submitting ? "Verifying…" : "Verify code"}<CheckCircle2 size={16} /></button>
+            <button type="submit" disabled={submitting || otp.length !== 6 || (Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY) && !captchaToken)} className="btn-primary w-full">{submitting ? "Verifying…" : "Verify code"}<CheckCircle2 size={16} /></button>
           </form>
-          <button type="button" disabled={submitting || resendRemaining > 0} onClick={async () => { setError(""); try { await authApi.sendOtp({ identifier, purpose: "signup" }); setResendRemaining(60); } catch (err) { setError(getErrorMessage(err)); } }} className="mt-4 w-full text-sm disabled:opacity-50" style={{ color: "var(--text-muted)" }}>{resendRemaining > 0 ? `Resend in ${resendRemaining}s` : "Resend code"}</button>
+          <button type="button" disabled={submitting || resendRemaining > 0 || (Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY) && !captchaToken)} onClick={async () => { setError(""); try { await authApi.sendOtp({ identifier, purpose: "signup", captcha_token: captchaToken }); setResendRemaining(60); } catch (err) { setError(getErrorMessage(err)); } finally { setCaptchaToken(""); setCaptchaVersion((version) => version + 1); } }} className="mt-4 w-full text-sm disabled:opacity-50" style={{ color: "var(--text-muted)" }}>{resendRemaining > 0 ? `Resend in ${resendRemaining}s` : "Resend code"}</button>
         </section>
       )}
 
@@ -235,8 +309,9 @@ export default function Signup() {
               <input id="signup-username" value={form.username} onChange={(event) => setForm((current) => ({ ...current, username: event.target.value }))} className="field" placeholder="yourname" minLength={3} maxLength={30} autoComplete="username" required />
               <p aria-live="polite" className="mt-1 text-xs" style={{ color: usernameState === "available" ? "#22c55e" : usernameState === "taken" ? "#ef4444" : "var(--text-muted)" }}>{({ checking: "Checking availability…", available: "Username is available.", taken: "Username is already taken.", error: "Could not check availability." })[usernameState] || "3–30 letters, numbers, dots, or underscores."}</p>
             </div>
-            <div><label htmlFor="signup-birthday" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Birthday</label><input id="signup-birthday" value={form.birth_date} onChange={(event) => setForm((current) => ({ ...current, birth_date: event.target.value }))} className="field" type="date" max={new Date().toISOString().slice(0, 10)} required /><p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>You must be 13 or older. Your birthday is checked and not stored.</p></div>
+            <div><label htmlFor="signup-birthday" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Birthday</label><input id="signup-birthday" value={form.birth_date} onChange={(event) => setForm((current) => ({ ...current, birth_date: event.target.value }))} className="field" type="date" max={new Date().toISOString().slice(0, 10)} required /><p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>You must be at least 18. Your birthday is checked and not stored.</p></div>
             {error && <div role="alert" className="rounded-xl px-4 py-3 text-sm" style={{ background: "rgba(239,68,68,0.1)", color: "#f87171" }}>{error}</div>}
+            <TurnstileWidget key={`signup-final-captcha-${captchaVersion}`} onToken={setCaptchaToken} />
             <button type="submit" className="btn-primary w-full">Continue<ArrowRight size={16} /></button>
           </form>
         </section>
@@ -248,6 +323,11 @@ export default function Signup() {
           <h1 className="text-2xl font-bold" style={{ color: "var(--text-primary)" }}>Make it yours</h1>
           <p className="mt-1.5 text-sm" style={{ color: "var(--text-muted)" }}>Add a photo and bio, or skip and edit them later.</p>
           <form onSubmit={handleFinalSignup} className="mt-6 space-y-4">
+            <fieldset>
+              <legend className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Choose a few interests (optional)</legend>
+              <div className="flex flex-wrap gap-2">{interestChoices.map((interest) => <button key={interest} type="button" aria-pressed={interests.includes(interest)} onClick={() => setInterests((items) => items.includes(interest) ? items.filter((item) => item !== interest) : [...items, interest].slice(0, 8))} className="rounded-full border px-3 py-1.5 text-xs capitalize" style={{ borderColor: interests.includes(interest) ? "var(--accent)" : "var(--border)", color: interests.includes(interest) ? "var(--accent)" : "var(--text-secondary)", background: interests.includes(interest) ? "rgba(139,92,246,.12)" : "transparent" }}>{interest}</button>)}</div>
+            </fieldset>
+            {suggestedUsers.length > 0 && <fieldset><legend className="mb-2 text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Suggested follows (optional)</legend><div className="grid gap-2 sm:grid-cols-2">{suggestedUsers.slice(0, 6).map((suggestion) => <label key={suggestion.id} className="flex min-w-0 cursor-pointer items-center gap-3 rounded-xl border p-3" style={{ borderColor: selectedSuggestions.includes(suggestion.id) ? "var(--accent)" : "var(--border)" }}><input type="checkbox" checked={selectedSuggestions.includes(suggestion.id)} onChange={() => setSelectedSuggestions((ids) => ids.includes(suggestion.id) ? ids.filter((id) => id !== suggestion.id) : [...ids, suggestion.id].slice(0, 10))} /><span className="truncate text-sm">@{suggestion.username}</span></label>)}</div></fieldset>}
             {!form.password && <div><label htmlFor="signup-resume-password" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Re-enter your password</label><input id="signup-resume-password" value={form.password} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} className="field" type="password" minLength={12} maxLength={72} autoComplete="new-password" required /></div>}
             <div><label htmlFor="signup-bio" className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>Bio ({form.bio.length}/255)</label><textarea id="signup-bio" value={form.bio} onChange={(event) => setForm((current) => ({ ...current, bio: event.target.value }))} className="field min-h-[80px] resize-none" placeholder="Tell people about yourself" maxLength={255} /></div>
             <label className="flex cursor-pointer items-center justify-between rounded-xl px-4 py-3.5" style={{ background: "var(--surface)", border: "1px dashed var(--border-strong)" }}>
@@ -261,6 +341,7 @@ export default function Signup() {
           </form>
         </section>
       )}
+      </>}
     </AuthShell>
   );
 }

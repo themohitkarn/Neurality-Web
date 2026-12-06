@@ -231,6 +231,8 @@ export const authApi = {
       },
     }),
   login: (payload) => api.post("/auth/login", payload),
+  googleLogin: (payload) => api.post("/auth/google-login", payload),
+  googleSignup: (payload) => api.post("/auth/google-signup", payload),
   me: () => api.get("/auth/me"),
   changePassword: (payload) => api.post("/auth/change-password", payload),
   deleteAccount: (payload) => api.post("/auth/delete-account", payload),
@@ -267,7 +269,7 @@ export const postApi = {
         "Content-Type": "multipart/form-data",
       },
     }),
-  feed: (page = 1, perPage = 6) => api.get(`/posts/feed?page=${page}&per_page=${perPage}`),
+  feed: (cursor = null, limit = 6) => api.get(`/posts/feed?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   recommended: (limit = 6) => api.get(`/posts/recommended?limit=${limit}`),
   toggleLike: (postId) => api.post(`/posts/like/${postId}`),
   toggleRepost: (postId) => api.post(`/posts/repost/${postId}`),
@@ -288,8 +290,8 @@ export const reelApi = {
         }
       },
     }),
-  feed: (page = 1, perPage = 8) => api.get(`/reels/feed?page=${page}&per_page=${perPage}`),
-  getUserReels: (userId, page = 1) => api.get(`/reels/user/${userId}?page=${page}`),
+  feed: (cursor = null, limit = 8) => api.get(`/reels/feed?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
+  getUserReels: (userId, cursor = null, limit = 9) => api.get(`/reels/user/${userId}?limit=${limit}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`),
   get: (reelId) => api.get(`/reels/${reelId}`),
   delete: (reelId) => api.delete(`/reels/${reelId}`),
   toggleLike: (reelId) => api.post(`/reels/like/${reelId}`),
@@ -335,6 +337,7 @@ export const shareApi = {
 };
 
 export const userApi = {
+  onboardingSuggestions: () => api.get("/user/onboarding/suggestions"),
   getMe: () => api.get("/user/me"),
   getProfile: (userId) => api.get(`/user/${userId}`),
   connections: (userId, type = "followers") => api.get(`/user/${userId}/connections?type=${type}`),

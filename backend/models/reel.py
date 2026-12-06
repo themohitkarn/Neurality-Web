@@ -51,8 +51,8 @@ class Reel(db.Model):
         from models.user import User
 
         # Check if path is a full URL (Cloudinary)
-        video_url = self.video_path if self.video_path.startswith("http") else build_video_url(self.video_path)
-        thumbnail_url = self.thumbnail_path if self.thumbnail_path.startswith("http") else build_video_url(self.thumbnail_path)
+        video_url = build_video_url(self.video_path)
+        thumbnail_url = build_video_url(self.thumbnail_path)
 
         payload = {
             "id": self.id,

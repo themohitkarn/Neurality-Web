@@ -46,5 +46,5 @@ def delete_video_from_cloudinary(public_id):
     """
     try:
         cloudinary.uploader.destroy(public_id, resource_type="video")
-    except Exception as e:
-        print(f"Failed to delete Cloudinary asset {public_id}: {e}")
+    except Exception:
+        current_app.logger.warning("Remote video deletion failed.")

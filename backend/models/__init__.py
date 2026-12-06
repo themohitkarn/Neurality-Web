@@ -20,6 +20,7 @@ from models.social import (
 from models.story import Story
 from models.user import User
 from models.device_session import DeviceSession
+from models.media_asset import MediaAsset
 
 
 __all__ = [
@@ -28,5 +29,5 @@ __all__ = [
     "Notification", "SavedPost", "PinnedPost",
     "StoryHighlight", "StoryHighlightItem", "CloseFriend",
     "Report", "BlockedUser", "OtpVerification", "LinkedAccount",
-    "DeviceSession"
+    "DeviceSession", "MediaAsset"
 ]

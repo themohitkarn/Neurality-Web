@@ -5,6 +5,14 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 
 
+def normalize_database_url(database_url):
+    if database_url.startswith("postgres://"):
+        return "postgresql+psycopg://" + database_url[len("postgres://"):]
+    if database_url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + database_url[len("postgresql://"):]
+    return database_url
+
+
 class Config:
     ENVIRONMENT = os.getenv("ENVIRONMENT", "development").lower()
     _secret = os.getenv("SECRET_KEY")
@@ -20,7 +28,7 @@ class Config:
     _db_url = os.getenv("DATABASE_URL")
     if not _db_url:
         raise RuntimeError("DATABASE_URL is missing in environment variables")
-    SQLALCHEMY_DATABASE_URI = _db_url.replace("postgres://", "postgresql://", 1) # Support Heroku/Neon styles
+    SQLALCHEMY_DATABASE_URI = normalize_database_url(_db_url)
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {
@@ -55,6 +63,9 @@ class Config:
     REEL_VIDEO_FOLDER = VIDEO_FOLDER / "reels"
     VIDEO_THUMBNAIL_FOLDER = VIDEO_FOLDER / "thumbnails"
     VIDEO_TEMP_FOLDER = VIDEO_FOLDER / "tmp"
+    MEDIA_URL_MAX_AGE_SECONDS = int(os.getenv("MEDIA_URL_MAX_AGE_SECONDS", "300"))
+    PUBLIC_SITE_URL = os.getenv("PUBLIC_SITE_URL", "https://neurality.in").rstrip("/")
+    TURNSTILE_SECRET_KEY = os.getenv("TURNSTILE_SECRET_KEY")
     
     # ── Resend Email Config ──
     ENABLE_REAL_EMAILS = os.getenv("ENABLE_REAL_EMAILS", "true").lower() == "true"

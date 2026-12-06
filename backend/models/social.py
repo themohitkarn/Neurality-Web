@@ -18,7 +18,7 @@ class Notification(db.Model):
     is_read = db.Column(db.Boolean, default=False, index=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
 
-    user = db.relationship("User", foreign_keys=[user_id], backref=db.backref("notifications", lazy="dynamic"))
+    user = db.relationship("User", foreign_keys=[user_id], backref=db.backref("notifications", lazy="dynamic", cascade="all, delete-orphan"))
     actor = db.relationship("User", foreign_keys=[actor_id])
 
     def to_dict(self):

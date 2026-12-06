@@ -39,6 +39,7 @@ def generate_refresh_token_in_db(user_id, session_id):
     session = db.session.get(DeviceSession, session_id)
     if session:
         session.refresh_token = hash_token(token)
+        session.expires_at = datetime.utcnow() + timedelta(days=30)
         db.session.flush()
         return token
     return None
@@ -73,6 +74,12 @@ def rotate_refresh_token(old_token):
     if not session:
         return None, None
 
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if session.expires_at and session.expires_at <= now:
+        db.session.delete(session)
+        db.session.commit()
+        return None, None
+
     # 3. Store old token in Redis revoked list with 24-hour TTL for reuse detection
     RedisService.set(
         f"neurality:revoked_refresh_token:{old_hash}",
@@ -84,6 +91,7 @@ def rotate_refresh_token(old_token):
     new_token = secrets.token_hex(32)
     session.refresh_token = hash_token(new_token)
     session.last_active = datetime.now(timezone.utc).replace(tzinfo=None)
+    session.expires_at = now + timedelta(days=30)
     db.session.commit()
 
     # 5. Fetch user to check token_version
@@ -187,7 +195,7 @@ def get_current_user_optional():
     session_id = payload.get("sid") or payload.get("session_id")
     if session_id:
         session_exists = db.session.get(DeviceSession, session_id)
-        if not session_exists:
+        if not session_exists or (session_exists.expires_at and session_exists.expires_at <= datetime.utcnow()):
             return None
 
     user = db.session.get(User, user_id)
@@ -199,6 +207,7 @@ def get_current_user_optional():
     if token_ver is not None and token_ver != getattr(user, "token_version", 1):
         return None
 
+    g.current_user = user
     return user
 
 
@@ -227,7 +236,7 @@ def token_required(view_func):
         session_id = payload.get("sid") or payload.get("session_id")
         if session_id:
             session_exists = db.session.get(DeviceSession, session_id)
-            if not session_exists:
+            if not session_exists or (session_exists.expires_at and session_exists.expires_at <= datetime.utcnow()):
                 return jsonify({"message": "Session expired or logged out."}), 401
 
         user = db.session.get(User, user_id)

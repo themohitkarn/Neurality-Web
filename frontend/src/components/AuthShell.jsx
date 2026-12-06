@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import Footer from "./Footer";
 
 
 export default function AuthShell({
@@ -56,6 +57,10 @@ export default function AuthShell({
             {footerLabel}
           </Link>
         </p>
+        <nav aria-label="Legal" className="mt-4 flex justify-center gap-4 text-xs" style={{ color: "var(--text-muted)" }}>
+          <Link to="/terms">Terms</Link><Link to="/privacy">Privacy</Link><Link to="/community-guidelines">Guidelines</Link>
+        </nav>
+        <Footer className="justify-center px-0" />
       </div>
     </div>
   );

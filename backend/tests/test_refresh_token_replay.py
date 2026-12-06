@@ -44,7 +44,7 @@ class RefreshTokenReplayTestCase(unittest.TestCase):
         token = generate_access_token(self.user.id)
         res_sessions = self.client.get("/api/auth/sessions", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(res_sessions.status_code, 200)
-        sessions = res_sessions.get_json()["sessions"]
+        sessions = res_sessions.get_json()
         self.assertEqual(len(sessions), 1)
 
         # User revokes the device session

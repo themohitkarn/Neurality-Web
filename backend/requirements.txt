@@ -8,10 +8,13 @@ python-dotenv==1.2.2
 simple-websocket==1.1.0
 celery
 redis
-psycopg2-binary
+psycopg[binary]>=3.2
 cloudinary
 Flask-Limiter==4.1.1
 bleach==6.4.0
+Pillow>=11.3.0
+requests>=2.32.4
+sentry-sdk[flask]>=2.20.0
 gunicorn==23.0.0
 firebase-admin
 scikit-learn

@@ -1,5 +1,5 @@
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { useState, useEffect } from "react";
+import { useState, useEffect, lazy, Suspense } from "react";
 import { AnimatePresence } from "framer-motion";
 
 import Navbar from "./components/Navbar";
@@ -12,20 +12,24 @@ import MediaViewer from "./components/MediaViewer";
 import { useCall } from "./context/CallContext";
 import BiometricLock from "./components/BiometricLock";
 import PWAInstallPrompt from "./components/PWAInstallPrompt";
-import Home from "./pages/Home";
-import Chat from "./pages/Chat";
-import Explore from "./pages/Explore";
-import Login from "./pages/Login";
-import Notifications from "./pages/Notifications";
-import Profile from "./pages/Profile";
-import EditProfile from "./pages/EditProfile";
-import Beat from "./pages/Beat";
-import Settings from "./pages/Settings";
-import Stalk from "./pages/Stalk";
-import Signup from "./pages/Signup";
-import Drop from "./pages/Drop";
-import Saved from "./pages/Saved";
-import Admin from "./pages/Admin";
+const Home = lazy(() => import("./pages/Home"));
+const Chat = lazy(() => import("./pages/Chat"));
+const Explore = lazy(() => import("./pages/Explore"));
+const Login = lazy(() => import("./pages/Login"));
+const Notifications = lazy(() => import("./pages/Notifications"));
+const Profile = lazy(() => import("./pages/Profile"));
+const EditProfile = lazy(() => import("./pages/EditProfile"));
+const Beat = lazy(() => import("./pages/Beat"));
+const Settings = lazy(() => import("./pages/Settings"));
+const Stalk = lazy(() => import("./pages/Stalk"));
+const Signup = lazy(() => import("./pages/Signup"));
+const Drop = lazy(() => import("./pages/Drop"));
+const Saved = lazy(() => import("./pages/Saved"));
+const Admin = lazy(() => import("./pages/Admin"));
+const Landing = lazy(() => import("./pages/Landing"));
+const LegalPage = lazy(() => import("./pages/LegalPage"));
+const PublicPost = lazy(() => import("./pages/PublicPost"));
+const NotFound = lazy(() => import("./pages/NotFound"));
 
 
 function AppShell() {
@@ -33,6 +37,11 @@ function AppShell() {
   const location = useLocation();
   const [isLocked, setIsLocked] = useState(user?.settings?.biometric_lock_enabled || false);
   const isChatPage = location.pathname.startsWith("/chat");
+  useEffect(() => {
+    const routeName = location.pathname.split("/").filter(Boolean)[0] || "home";
+    const names = { home: "Orbit", explore: "Explore", profile: "Profile", drop: "Create", beat: "Beats", settings: "Settings", stalk: "Search", saved: "Saved posts", notifications: "Notifications", chat: "Messages", admin: "Admin" };
+    document.title = `${names[routeName] || "Neurality"} | Neurality`;
+  }, [location.pathname]);
   
   const { 
     isCallInterfaceOpen, 
@@ -52,7 +61,7 @@ function AppShell() {
         {isLocked && <BiometricLock onUnlock={() => setIsLocked(false)} />}
       </AnimatePresence>
       <div
-        className={`min-h-screen min-h-[100dvh] ${!isChatPage ? "lg:grid lg:grid-cols-[240px_minmax(0,1fr)]" : "flex flex-col"} ${isLocked ? "blur-xl grayscale opacity-50 pointer-events-none" : ""}`}
+        className={`min-h-screen min-h-[100dvh] overflow-x-clip ${!isChatPage ? "lg:grid lg:grid-cols-[240px_minmax(0,1fr)]" : "flex flex-col"} ${isLocked ? "blur-xl grayscale opacity-50 pointer-events-none" : ""}`}
         style={{ background: "var(--bg)" }}
       >
         {!isChatPage && <Navbar onLogout={logout} />}
@@ -82,7 +91,16 @@ function AppShell() {
 
 export default function App() {
   return (
+    <Suspense fallback={<div className="grid min-h-screen place-items-center" style={{ background: "var(--bg)", color: "var(--text-muted)" }}>Loading Neurality…</div>}>
     <Routes>
+      <Route
+        path="/"
+        element={<Landing />}
+      />
+      <Route path="/terms" element={<LegalPage type="terms" />} />
+      <Route path="/privacy" element={<LegalPage type="privacy" />} />
+      <Route path="/community-guidelines" element={<LegalPage type="community" />} />
+      <Route path="/post/:id" element={<PublicPost />} />
       <Route
         path="/login"
         element={
@@ -102,7 +120,7 @@ export default function App() {
 
       <Route element={<ProtectedRoute />}>
         <Route element={<AppShell />}>
-          <Route path="/" element={<Home />} />
+          <Route path="/home" element={<Home />} />
           <Route path="/chat" element={<Chat />}>
             <Route path=":conversationId" element={<Chat />} />
             <Route path=":conversationId/details" element={<Chat />} />
@@ -123,7 +141,8 @@ export default function App() {
         </Route>
       </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<NotFound />} />
     </Routes>
+    </Suspense>
   );
 }

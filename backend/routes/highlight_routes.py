@@ -90,8 +90,15 @@ def get_user_highlights(user_id):
         )
     ).first():
         return jsonify({"message": "User not found."}), 404
-    highlights = StoryHighlight.query.filter_by(user_id=user_id).order_by(StoryHighlight.created_at.asc()).all()
-    return jsonify({"highlights": [h.to_dict() for h in highlights]})
+    from utils.pagination import cursor_page
+    try:
+        highlights, next_cursor, limit = cursor_page(
+            StoryHighlight.query.filter_by(user_id=user_id), StoryHighlight,
+            direction="asc", default_limit=30, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"highlights": [h.to_dict() for h in highlights], "next_cursor": next_cursor, "has_next": next_cursor is not None, "limit": limit})
 
 
 @highlight_bp.get("/<int:highlight_id>/stories")
@@ -114,7 +121,14 @@ def get_highlight_stories(highlight_id):
     ).first():
         return jsonify({"message": "Highlight not found."}), 404
 
-    items = highlight.items.order_by(StoryHighlightItem.position.asc()).all()
+    from utils.pagination import cursor_page
+    try:
+        items, next_cursor, limit = cursor_page(
+            highlight.items, StoryHighlightItem, sort_key="position", direction="asc",
+            default_limit=50, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
     stories = []
     for item in items:
         if item.story:
@@ -123,6 +137,9 @@ def get_highlight_stories(highlight_id):
     return jsonify({
         "highlight": highlight.to_dict(),
         "stories": stories,
+        "next_cursor": next_cursor,
+        "has_next": next_cursor is not None,
+        "limit": limit,
     })
 
 
@@ -167,7 +184,14 @@ def toggle_close_friend(friend_id):
 def list_close_friends():
     from models.user import User
 
-    friends = CloseFriend.query.filter_by(user_id=g.current_user.id).all()
+    from utils.pagination import cursor_page
+    try:
+        friends, next_cursor, limit = cursor_page(
+            CloseFriend.query.filter_by(user_id=g.current_user.id), CloseFriend,
+            default_limit=30, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
     result = []
     for cf in friends:
         friend = db.session.get(User, cf.friend_id)
@@ -179,4 +203,4 @@ def list_close_friends():
                 "profile_pic": build_media_url(friend.profile_pic),
             })
 
-    return jsonify({"close_friends": result})
+    return jsonify({"close_friends": result, "next_cursor": next_cursor, "has_next": next_cursor is not None, "limit": limit})

@@ -50,7 +50,6 @@ if ('serviceWorker' in navigator) {
 
 // --- Non-blocking Global Toast to replace alerts ---
 window.toast = (msg) => {
-  console.log("[Toast]", msg);
   const div = document.createElement("div");
   div.textContent = msg;
   div.style.cssText = "position:fixed;bottom:80px;left:50%;transform:translateX(-50%);background:rgba(20,20,20,0.9);color:#fff;padding:10px 20px;border-radius:20px;z-index:9999;font-size:14px;box-shadow:0 4px 12px rgba(0,0,0,0.2);transition:opacity 0.3s;opacity:0;backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,0.1);text-align:center;max-width:80%;";

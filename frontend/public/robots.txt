@@ -1,0 +1,16 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /settings
+Disallow: /chat
+Disallow: /notifications
+Disallow: /saved
+Disallow: /profile/edit
+Disallow: /home
+Disallow: /explore
+Disallow: /drop
+Disallow: /beat
+Disallow: /reels
+Disallow: /stalk
+Sitemap: https://neurality.in/sitemap.xml

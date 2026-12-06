@@ -1,4 +1,4 @@
-const CACHE_VERSION = "v3-golden-glass";
+const CACHE_VERSION = "v4-private-media";
 const STATIC_CACHE = `neurality-static-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `neurality-runtime-${CACHE_VERSION}`;
 const MEDIA_CACHE = `neurality-media-${CACHE_VERSION}`;
@@ -21,6 +21,9 @@ const isCacheableResponse = (response) =>
 
 const putSafe = async (cacheName, request, response) => {
   if (!isCacheableResponse(response)) return;
+
+  const cacheControl = (response.headers.get("cache-control") || "").toLowerCase();
+  if (cacheControl.includes("private") || cacheControl.includes("no-store")) return;
 
   const contentType = response.headers.get("content-type") || "";
   const pathname = new URL(request.url).pathname;

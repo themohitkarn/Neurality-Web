@@ -3,6 +3,7 @@ from datetime import datetime
 
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 
 from extensions import db
 from models.post import Post
@@ -23,6 +24,12 @@ user_bp = Blueprint("users", __name__)
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 ALLOWED_THEME_PREFERENCES = {"system", "light", "dark"}
 ALLOWED_ACCOUNT_TYPES = {"personal", "professional", "creator"}
+
+
+@user_bp.get("/onboarding/suggestions")
+def onboarding_suggestions():
+    users = User.query.filter(User.is_private.is_(False)).order_by(func.random()).limit(10).all()
+    return jsonify({"users": [user.to_dict(include_email=False) for user in users]})
 
 
 def _get_payload():
@@ -81,16 +88,16 @@ def search_users():
     viewer = get_current_user_optional()
     viewer_id = viewer.id if viewer else None
     
-    blocked_ids = set()
+    blocked_ids = None
     if viewer:
         from models.social import BlockedUser
-        blocks = BlockedUser.query.filter(
-            or_(BlockedUser.blocker_id == viewer.id, BlockedUser.blocked_id == viewer.id)
-        ).all()
-        for b in blocks:
-            blocked_ids.add(b.blocker_id)
-            blocked_ids.add(b.blocked_id)
-        blocked_ids.discard(viewer.id)
+        blocked_ids = db.session.query(BlockedUser.blocked_id.label("user_id")).filter(
+            BlockedUser.blocker_id == viewer.id
+        ).union(
+            db.session.query(BlockedUser.blocker_id.label("user_id")).filter(
+                BlockedUser.blocked_id == viewer.id
+            )
+        )
 
     q_lower = query.lower()
     # Fast indexed prefix search first, fallback to contains search
@@ -102,8 +109,8 @@ def search_users():
             )
         )
     )
-    if blocked_ids:
-        users = users.filter(~User.id.in_(blocked_ids))
+    if blocked_ids is not None:
+        users = users.filter(~User.id.in_(blocked_ids), User.id != viewer.id)
 
     results = users.order_by(User.username.asc()).limit(8).all()
 
@@ -117,8 +124,8 @@ def search_users():
             ),
             ~User.id.in_(found_ids)
         )
-        if blocked_ids:
-            sub_users = sub_users.filter(~User.id.in_(blocked_ids))
+        if blocked_ids is not None:
+            sub_users = sub_users.filter(~User.id.in_(blocked_ids), User.id != viewer.id)
         results.extend(sub_users.order_by(User.username.asc()).limit(8 - len(results)).all())
 
     return jsonify({"users": [user.to_dict(viewer_id=viewer_id, include_email=False) for user in results]})
@@ -157,16 +164,19 @@ def get_user_profile(user_id):
     data["blocked_by_them"] = False
 
     if can_view_posts:
-        limit = min(max(int(request.args.get("limit", 18)), 1), 50)
         from sqlalchemy.orm import joinedload
-        posts = (
-            Post.query.options(joinedload(Post.author))
-            .filter_by(user_id=user.id)
-            .order_by(Post.created_at.desc())
-            .limit(limit)
-            .all()
-        )
-        data["posts"] = [post.to_dict(current_user_id=viewer_id, include_comments=True) for post in posts]
+        from utils.pagination import cursor_page
+        try:
+            posts, posts_cursor, limit = cursor_page(
+                Post.query.options(joinedload(Post.author)).filter_by(user_id=user.id),
+                Post, default_limit=18, max_limit=50,
+            )
+        except ValueError as exc:
+            return jsonify({"message": str(exc)}), 400
+        from models.post import serialize_posts
+        data["posts"] = serialize_posts(posts, current_user_id=viewer_id, include_comments=False)
+        data["posts_next_cursor"] = posts_cursor
+        data["posts_has_next"] = posts_cursor is not None
         from models.story import Story
         data["stories"] = [story.to_dict(current_user_id=viewer_id) for story in (
             Story.query.filter(Story.user_id == user.id, Story.expires_at > datetime.utcnow())
@@ -190,12 +200,21 @@ def get_user_connections(user_id):
         return jsonify({"message": "Follow this user to view their social graph."}), 403
 
     relation_query = user.followers if relation_type == "followers" else user.following
-    related_users = relation_query.order_by(User.username.asc()).all()
+    from utils.pagination import cursor_page
+    try:
+        related_users, next_cursor, limit = cursor_page(
+            relation_query, User, sort_key="username", direction="asc", default_limit=30, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
 
     return jsonify(
         {
             "type": relation_type,
             "users": [item.to_dict(viewer_id=g.current_user.id, include_email=False) for item in related_users],
+            "next_cursor": next_cursor,
+            "has_next": next_cursor is not None,
+            "limit": limit,
         }
     )
 
@@ -276,6 +295,11 @@ def update_current_profile():
 
     try:
         db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        if new_profile_pic:
+            delete_image(new_profile_pic)
+        return jsonify({"message": "That username or email is already in use."}), 409
     except Exception as exc:
         db.session.rollback()
         if new_profile_pic:
@@ -474,12 +498,19 @@ def toggle_follow(user_id):
 @user_bp.get("/follow-requests")
 @token_required
 def get_follow_requests():
-    incoming, outgoing = list_follow_requests_for_user(g.current_user.id)
+    try:
+        incoming, outgoing, incoming_cursor, outgoing_cursor = list_follow_requests_for_user(g.current_user.id)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
 
     return jsonify(
         {
             "incoming": [item.to_dict(current_user_id=g.current_user.id) for item in incoming],
             "outgoing": [item.to_dict(current_user_id=g.current_user.id) for item in outgoing],
+            "incoming_next_cursor": incoming_cursor,
+            "outgoing_next_cursor": outgoing_cursor,
+            "has_more_incoming": incoming_cursor is not None,
+            "has_more_outgoing": outgoing_cursor is not None,
         }
     )
 

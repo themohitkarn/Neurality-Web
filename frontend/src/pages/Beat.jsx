@@ -24,12 +24,15 @@ export default function Beat() {
   const [searchParams] = useSearchParams();
   const containerRef = useRef(null);
   const wheelLockRef = useRef(false);
+  const nextCursorRef = useRef(null);
 
   const fetchBeats = useCallback(async (pageNum = 1, append = false) => {
     if (pageNum === 1) setLoading(true);
     try {
       const sharedId = searchParams.get("id");
-      const { data } = await reelApi.feed(pageNum, 6);
+      const cursor = pageNum === 1 ? null : nextCursorRef.current;
+      const { data } = await reelApi.feed(cursor, 6);
+      nextCursorRef.current = data.next_cursor || null;
       let newBeats = data.reels || [];
 
       // If we have a sharedId and we're on the first page, ensure it's at the top
@@ -53,7 +56,7 @@ export default function Beat() {
         const ids = new Set(current.map((b) => b.id));
         return [...current, ...newBeats.filter((b) => !ids.has(b.id))];
       });
-      setHasMore(newBeats.length >= 6);
+      setHasMore(Boolean(data.has_next));
       setError("");
     } catch (err) {
       setError(getErrorMessage(err));

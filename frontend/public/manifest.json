@@ -2,7 +2,7 @@
   "name": "Neurality",
   "short_name": "Neurality",
   "description": "Hardened social privacy and high-speed communications portal.",
-  "start_url": "./index.html",
+  "start_url": "/home",
   "display": "standalone",
   "background_color": "#000000",
   "theme_color": "#e11d48",

@@ -4,10 +4,13 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import AuthShell from "../components/AuthShell";
 import { useAuth } from "../context/AuthContext";
-import { getErrorMessage } from "../services/api";
+import { authApi, getErrorMessage } from "../services/api";
+import TurnstileWidget from "../components/TurnstileWidget";
+import { googleAuthConfigured, signInWithGoogle } from "../services/googleAuth";
 
 export default function Login() {
-  const { login, verifyLogin } = useAuth();
+  document.title = "Log in | Neurality";
+  const { login, verifyLogin, googleLogin } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -18,8 +21,10 @@ export default function Login() {
   
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [captchaVersion, setCaptchaVersion] = useState(0);
 
-  const destination = location.state?.from?.pathname || "/";
+  const destination = location.state?.from?.pathname || "/home";
 
   const handleSubmit = async (event) => {
     event.preventDefault();
@@ -27,7 +32,8 @@ export default function Login() {
     setError("");
 
     try {
-      const res = await login({ identifier, password });
+      const res = await login({ identifier, password, captcha_token: captchaToken });
+      setCaptchaToken("");
       if (res?.requires_verification) {
         if (res.identifier) {
           setIdentifier(res.identifier);
@@ -39,6 +45,7 @@ export default function Login() {
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      setCaptchaVersion((version) => version + 1);
       setSubmitting(false);
     }
   };
@@ -49,11 +56,29 @@ export default function Login() {
     setError("");
 
     try {
-      await verifyLogin({ identifier, otp });
+      await verifyLogin({ identifier, otp, captcha_token: captchaToken });
+      setCaptchaToken("");
       navigate(destination, { replace: true });
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      setCaptchaVersion((version) => version + 1);
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setSubmitting(true);
+    setError("");
+    try {
+      const id_token = await signInWithGoogle();
+      await googleLogin({ id_token, captcha_token: captchaToken });
+      navigate(destination, { replace: true });
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setCaptchaToken("");
+      setCaptchaVersion((version) => version + 1);
       setSubmitting(false);
     }
   };
@@ -89,6 +114,7 @@ export default function Login() {
                 required
               />
             </div>
+            <TurnstileWidget key={`login-captcha-${captchaVersion}`} onToken={setCaptchaToken} />
 
             <div>
               <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
@@ -110,11 +136,12 @@ export default function Login() {
               </div>
             ) : null}
 
-            <button type="submit" disabled={submitting} className="btn-primary w-full">
+            <button type="submit" disabled={submitting || (Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY) && !captchaToken)} className="btn-primary w-full">
               {submitting ? "Signing in…" : "Login"}
               <ArrowRight size={16} />
             </button>
           </form>
+          {googleAuthConfigured && <button type="button" onClick={handleGoogleLogin} disabled={submitting || (Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY) && !captchaToken)} className="btn-secondary mt-3 w-full">Continue with Google</button>}
 
         </div>
       )}
@@ -149,13 +176,14 @@ export default function Login() {
                 required
                 autoFocus
               />
+            <TurnstileWidget key={`login-otp-captcha-${captchaVersion}`} onToken={setCaptchaToken} />
             </div>
             {error && (
               <div className="rounded-xl px-4 py-3 text-sm" style={{ background: "rgba(239,68,68,0.1)", color: "#f87171" }}>
                 {error}
               </div>
             )}
-            <button type="submit" disabled={submitting} className="btn-primary w-full">
+            <button type="submit" disabled={submitting || (Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY) && !captchaToken)} className="btn-primary w-full">
               {submitting ? "Verifying…" : "Verify Code"}
               <CheckCircle2 size={16} />
             </button>

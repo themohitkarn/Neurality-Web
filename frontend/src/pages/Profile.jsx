@@ -35,6 +35,9 @@ export default function Profile() {
   };
 
   const [profile, setProfile] = useState(null);
+  useEffect(() => {
+    if (profile?.username) document.title = `${profile.full_name || profile.username} (@${profile.username}) | Neurality`;
+  }, [profile?.username, profile?.full_name]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [followBusy, setFollowBusy] = useState(false);

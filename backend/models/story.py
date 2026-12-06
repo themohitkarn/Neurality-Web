@@ -29,13 +29,13 @@ class Story(db.Model):
     shared_reel = db.relationship("Reel", backref=db.backref("shared_in_stories", lazy="dynamic"))
 
     author = db.relationship("User", back_populates="stories")
-    viewers = db.relationship("StorySeen", back_populates="story", cascade="all, delete-orphan")
-    reactions = db.relationship("StoryReaction", back_populates="story", cascade="all, delete-orphan")
+    viewers = db.relationship("StorySeen", back_populates="story", lazy="dynamic", cascade="all, delete-orphan")
+    reactions = db.relationship("StoryReaction", back_populates="story", lazy="dynamic", cascade="all, delete-orphan")
 
     def to_dict(self, current_user_id=None):
         is_seen = False
         if current_user_id:
-            is_seen = any(v.user_id == current_user_id for v in self.viewers)
+            is_seen = self.viewers.filter_by(user_id=current_user_id).first() is not None
 
         return {
             "id": self.id,
@@ -51,13 +51,13 @@ class Story(db.Model):
             "created_at": self.created_at.isoformat(),
             "expires_at": self.expires_at.isoformat(),
             "is_seen": is_seen,
-            "views_count": len(self.viewers),
+            "views_count": self.viewers.count(),
             "author": {
                 "id": self.author.id,
                 "username": self.author.username,
                 "profile_pic": build_media_url(self.author.profile_pic),
             },
-            "reactions": [r.to_dict() for r in self.reactions]
+            "reactions": [r.to_dict() for r in self.reactions.order_by(StoryReaction.created_at.desc()).limit(20).all()]
         }
 
 
@@ -69,6 +69,7 @@ class StorySeen(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     story = db.relationship("Story", back_populates="viewers")
+    user = db.relationship("User")
 
 
 class StoryReaction(db.Model):

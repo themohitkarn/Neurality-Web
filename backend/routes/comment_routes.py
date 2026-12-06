@@ -3,7 +3,8 @@ from flask import Blueprint, g, jsonify, request
 from extensions import db
 from models.comment import Comment
 from models.post import Post
-from utils.jwt_helper import token_required
+from models.reel import Reel
+from utils.jwt_helper import get_current_user_optional, token_required
 
 
 comment_bp = Blueprint("comments", __name__)
@@ -66,28 +67,38 @@ def add_comment():
 @comment_bp.get("/posts/<int:post_id>/comments")
 def get_post_comments(post_id):
     from sqlalchemy.orm import joinedload
-    comments = (
-        Comment.query.options(joinedload(Comment.author))
-        .filter_by(post_id=post_id)
-        .order_by(Comment.created_at.asc())
-        .all()
-    )
-    current_user_id = getattr(g, "current_user", None).id if hasattr(g, "current_user") and g.current_user else None
-    return jsonify({"comments": [c.to_dict(current_user_id) for c in comments]})
+    post = db.session.get(Post, post_id)
+    viewer = get_current_user_optional()
+    if not post or not post.author.can_view_profile(viewer.id if viewer else None):
+        return jsonify({"message": "Post not found."}), 404
+    from utils.pagination import cursor_page
+    try:
+        comments, next_cursor, limit = cursor_page(
+            Comment.query.options(joinedload(Comment.author)).filter_by(post_id=post_id),
+            Comment, direction="asc", default_limit=30, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"comments": [c.to_dict(viewer.id if viewer else None) for c in comments], "next_cursor": next_cursor, "has_next": next_cursor is not None, "limit": limit})
 
 
 @comment_bp.get("/reel/<int:reel_id>")
 @comment_bp.get("/reels/<int:reel_id>/comments")
 def get_reel_comments(reel_id):
     from sqlalchemy.orm import joinedload
-    comments = (
-        Comment.query.options(joinedload(Comment.author))
-        .filter_by(reel_id=reel_id)
-        .order_by(Comment.created_at.asc())
-        .all()
-    )
-    current_user_id = getattr(g, "current_user", None).id if hasattr(g, "current_user") and g.current_user else None
-    return jsonify({"comments": [c.to_dict(current_user_id) for c in comments]})
+    reel = db.session.get(Reel, reel_id)
+    viewer = get_current_user_optional()
+    if not reel or not reel.author.can_view_profile(viewer.id if viewer else None):
+        return jsonify({"message": "Reel not found."}), 404
+    from utils.pagination import cursor_page
+    try:
+        comments, next_cursor, limit = cursor_page(
+            Comment.query.options(joinedload(Comment.author)).filter_by(reel_id=reel_id),
+            Comment, direction="asc", default_limit=30, max_limit=100,
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"comments": [c.to_dict(viewer.id if viewer else None) for c in comments], "next_cursor": next_cursor, "has_next": next_cursor is not None, "limit": limit})
 
 
 @comment_bp.delete("/<int:comment_id>")

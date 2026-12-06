@@ -3,12 +3,16 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import os
+import json
+import logging
+from datetime import datetime, timezone
 
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.middleware.proxy_fix import ProxyFix
 from cloudinary_config import *
 from routes.upload_routes import upload_bp
+from routes.seo_routes import seo_bp
 
 from config import Config
 from extensions import bcrypt, cors, db, socketio, limiter
@@ -37,8 +41,52 @@ from utils.image_handler import ensure_upload_structure
 from utils.video_handler import ensure_video_structure
 
 
+class JsonLogFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "level": record.levelname,
+                           "logger": record.name, "message": record.getMessage()}, ensure_ascii=False)
+
+
+def _init_error_reporting():
+    dsn = os.getenv("SENTRY_DSN")
+    if not dsn:
+        return
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.flask import FlaskIntegration
+        def scrub_sensitive_request(event, _hint):
+            request_data = event.get("request") or {}
+            url = request_data.get("url")
+            if url:
+                from urllib.parse import urlsplit, urlunsplit
+                parsed = urlsplit(url)
+                request_data["url"] = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+            request_data.pop("query_string", None)
+            request_data.pop("data", None)
+            request_data.pop("cookies", None)
+            headers = request_data.get("headers") or {}
+            request_data["headers"] = {key: value for key, value in headers.items()
+                                        if key.lower() not in {"authorization", "cookie", "set-cookie", "x-api-key"}}
+            event["request"] = request_data
+            return event
+
+        sentry_sdk.init(dsn=dsn, integrations=[FlaskIntegration()], send_default_pii=False,
+                        before_send=scrub_sensitive_request,
+                        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0")))
+    except ImportError:
+        logging.getLogger(__name__).error("Sentry DSN is configured but sentry-sdk is unavailable.")
+
+
+_init_error_reporting()
+
+
 def create_app(config_class=Config):
-    app = Flask(__name__, static_folder="static", static_url_path="/static")
+    # User media is served only through the authorization-aware media blueprint.
+    app = Flask(__name__, static_folder=None)
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonLogFormatter())
+    app.logger.handlers[:] = [handler]
+    app.logger.setLevel(logging.INFO)
     app.url_map.strict_slashes = False
     if isinstance(config_class, type) or hasattr(config_class, "__dict__"):
         app.config.from_object(config_class)
@@ -91,11 +139,13 @@ def create_app(config_class=Config):
             response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; "
+            "frame-src https://challenges.cloudflare.com; "
             "img-src 'self' https://res.cloudinary.com data: blob:; "
             "media-src 'self' https://res.cloudinary.com blob:; "
             "font-src 'self' https://fonts.gstatic.com; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "connect-src 'self' https://*.onrender.com wss://*.onrender.com"
+            "connect-src 'self' https://*.onrender.com wss://*.onrender.com https://challenges.cloudflare.com"
         )
         if request.path.startswith('/api/'):
             response.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
@@ -111,6 +161,8 @@ def create_app(config_class=Config):
 
     # register_chat_socket_handlers(socketio)
     app.register_blueprint(upload_bp)
+    from routes.media_routes import media_bp
+    app.register_blueprint(media_bp, url_prefix="/api/media")
     app.register_blueprint(auth_bp, url_prefix="/api/auth")
     app.register_blueprint(ai_bp, url_prefix="/api/ai")
     app.register_blueprint(relationship_bp, url_prefix="/api")
@@ -127,6 +179,7 @@ def create_app(config_class=Config):
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
     app.register_blueprint(share_bp, url_prefix="/api/share")
     app.register_blueprint(system_bp, url_prefix="/api/system")
+    app.register_blueprint(seo_bp, url_prefix="/api/seo")
 
     with app.app_context():
         # Schema is managed by Prisma, but we ensure all tables (including social hidden_contents) are created.
@@ -137,7 +190,7 @@ def create_app(config_class=Config):
                 db.session.commit()
             except Exception as e:
                 db.session.rollback()
-                app.logger.error(f"Error altering table users to add theme_metadata: {e}")
+                app.logger.error("Database compatibility migration failed for users.theme_metadata.")
                 
             try:
                 # PostgreSQL column type alter for SHA256 hashed OTPs
@@ -158,7 +211,14 @@ def create_app(config_class=Config):
                 db.session.commit()
             except Exception as e:
                 db.session.rollback()
-                app.logger.error(f"Error altering table device_sessions to add refresh_token: {e}")
+                app.logger.error("Database compatibility migration failed for device_sessions.refresh_token.")
+
+            try:
+                db.session.execute(db.text("ALTER TABLE users ADD COLUMN IF NOT EXISTS interests TEXT;"))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+                app.logger.error("Database compatibility migration failed for users.interests.")
 
             try:
                 # Drop legacy unique email constraint if it exists (supporting multi-account / OAuth users)
@@ -166,7 +226,7 @@ def create_app(config_class=Config):
                 db.session.commit()
             except Exception as e:
                 db.session.rollback()
-                app.logger.error(f"Error dropping users_email_key constraint: {e}")
+                app.logger.error("Legacy email constraint cleanup failed.")
 
     @app.route("/")
     def root():
@@ -175,7 +235,13 @@ def create_app(config_class=Config):
     @app.get("/api/health")
     @app.get("/health")
     def health_check():
-        return jsonify({"status": "ok", "service": "Neurality API"})
+        try:
+            db.session.execute(db.text("SELECT 1"))
+            return jsonify({"status": "ok", "service": "Neurality API", "checks": {"database": "ok"}}), 200
+        except Exception:
+            db.session.rollback()
+            app.logger.error("Health check database probe failed.")
+            return jsonify({"status": "degraded", "service": "Neurality API"}), 503
 
 
     @app.errorhandler(RequestEntityTooLarge)

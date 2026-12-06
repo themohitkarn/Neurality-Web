@@ -25,15 +25,17 @@ def search_users():
         return jsonify({"users": []})
 
     from models.social import BlockedUser
-    blocks = BlockedUser.query.filter(
-        or_(BlockedUser.blocker_id == g.current_user.id, BlockedUser.blocked_id == g.current_user.id)
-    ).all()
-    blocked_ids = {b.blocker_id for b in blocks} | {b.blocked_id for b in blocks}
-    blocked_ids.add(g.current_user.id)
+    blocked_ids = db.session.query(BlockedUser.blocked_id.label("user_id")).filter(
+        BlockedUser.blocker_id == g.current_user.id
+    ).union(
+        db.session.query(BlockedUser.blocker_id.label("user_id")).filter(
+            BlockedUser.blocked_id == g.current_user.id
+        )
+    )
 
     users = (
         User.query.filter(
-            ~User.id.in_(blocked_ids),
+            ~User.id.in_(blocked_ids), User.id != g.current_user.id,
             or_(
                 func.lower(User.username).like(f"%{query.lower()}%"),
                 func.lower(func.coalesce(User.full_name, "")).like(f"%{query.lower()}%"),
@@ -49,16 +51,32 @@ def search_users():
 @share_bp.get("/recent-chats")
 @token_required
 def recent_chats():
-    # Use existing chat access logic to get users with conversations
-    users = User.query.filter(User.id != g.current_user.id).all()
+    try:
+        rows = db.session.execute(db.text("""
+            SELECT member.user_id, MAX(message.created_at) AS last_message_at
+            FROM conversation_members AS member
+            JOIN conversations AS conversation ON conversation.id = member.conversation_id
+            JOIN messages AS message ON message.conversation_id = conversation.id
+            WHERE member.conversation_id IN (
+                SELECT own.conversation_id FROM conversation_members AS own WHERE own.user_id = :user_id
+            ) AND member.user_id <> :user_id AND conversation.type = 'direct'
+            GROUP BY member.user_id
+            ORDER BY last_message_at DESC
+            LIMIT 15
+        """), {"user_id": g.current_user.id}).mappings().all()
+    except Exception:
+        db.session.rollback()
+        return jsonify({"users": []})
+    users_by_id = {user.id: user for user in User.query.filter(User.id.in_([row["user_id"] for row in rows])).all()} if rows else {}
     payload = []
-    for user in users:
-        serialized = _serialize_chat_user(user)
-        if serialized["has_conversation"]:
+    for row in rows:
+        user = users_by_id.get(row["user_id"])
+        if user:
+            serialized = user.to_dict(viewer_id=g.current_user.id, include_email=False)
+            serialized["has_conversation"] = True
+            serialized["last_message_at"] = row["last_message_at"].isoformat() if row["last_message_at"] else None
             payload.append(serialized)
-            
-    payload.sort(key=lambda item: (item["last_message_at"] or ""), reverse=True)
-    return jsonify({"users": payload[:15]})
+    return jsonify({"users": payload})
 
 
 @share_bp.get("/following")
@@ -72,18 +90,19 @@ def following_users():
 @token_required
 def suggested_users():
     from models.social import BlockedUser
-    blocks = BlockedUser.query.filter(
-        or_(BlockedUser.blocker_id == g.current_user.id, BlockedUser.blocked_id == g.current_user.id)
-    ).all()
-    blocked_ids = {b.blocker_id for b in blocks} | {b.blocked_id for b in blocks}
-    blocked_ids.add(g.current_user.id)
+    blocked_ids = db.session.query(BlockedUser.blocked_id.label("user_id")).filter(
+        BlockedUser.blocker_id == g.current_user.id
+    ).union(
+        db.session.query(BlockedUser.blocker_id.label("user_id")).filter(
+            BlockedUser.blocked_id == g.current_user.id
+        )
+    )
 
     # Users not followed by current user
-    following_ids = [u.id for u in g.current_user.following.all()]
-    excluded_ids = blocked_ids | set(following_ids)
-    
+    from models.associations import followers as followers_table
+    following_ids = db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id)
     suggested = (
-        User.query.filter(~User.id.in_(excluded_ids))
+        User.query.filter(User.id != g.current_user.id, ~User.id.in_(blocked_ids), ~User.id.in_(following_ids))
         .order_by(func.random())
         .limit(10)
         .all()

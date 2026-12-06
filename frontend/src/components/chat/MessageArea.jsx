@@ -16,7 +16,7 @@ export default function MessageArea({
   return (
     <div 
       ref={chatContainerRef}
-      className="flex-1 min-h-0 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6 space-y-3 sm:space-y-4 no-scrollbar bg-[url('/grid-dark.png')] bg-fixed tracking-wide"
+      className="flex-1 min-h-0 overflow-y-auto px-3 py-4 sm:px-4 sm:py-6 space-y-3 sm:space-y-4 no-scrollbar bg-[url('/grid-dark.svg')] bg-fixed tracking-wide"
     >
       <AnimatePresence>
         {chatSummary && (

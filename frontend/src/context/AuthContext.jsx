@@ -69,6 +69,18 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
+  const googleLogin = async (payload) => {
+    const { data } = await authApi.googleLogin(payload);
+    persistSession(data.token, data.user);
+    return data.user;
+  };
+
+  const googleSignup = async (payload) => {
+    const { data } = await authApi.googleSignup(payload);
+    persistSession(data.token, data.user);
+    return data.user;
+  };
+
   const signup = async (formData) => {
     const { data } = await authApi.signup(formData);
     persistSession(data.token, data.user);
@@ -88,6 +100,8 @@ export function AuthProvider({ children }) {
     loading,
     login,
     verifyLogin,
+    googleLogin,
+    googleSignup,
     signup,
     logout,
   };

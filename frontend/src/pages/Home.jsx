@@ -28,6 +28,7 @@ export default function Home() {
 
   const sentinelRef = useRef(null);
   const nextPageRef = useRef(2);
+  const nextCursorRef = useRef(null);
 
   const fetchStories = async () => {
     try {
@@ -62,13 +63,15 @@ export default function Home() {
     else setLoadingMore(true);
 
     try {
-      const { data } = await postApi.feed(pageNumber);
+      const cursor = pageNumber === 1 ? null : nextCursorRef.current;
+      const { data } = await postApi.feed(cursor, 6);
       setPosts((current) => {
         if (replace) return data.posts;
         const existingIds = new Set(current.map((item) => item.id));
         return [...current, ...data.posts.filter((item) => !existingIds.has(item.id))];
       });
       setHasNext(Boolean(data.has_next));
+      nextCursorRef.current = data.next_cursor || null;
       nextPageRef.current = pageNumber + 1;
       setError("");
     } catch (err) {
@@ -284,10 +287,10 @@ export default function Home() {
 
               {/* Footer links */}
               <div className="mt-4 flex flex-wrap gap-x-2 gap-y-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                <span>About</span><span>•</span><span>Help</span><span>•</span><span>API</span><span>•</span><span>Privacy</span><span>•</span><span>Terms</span>
+                <Link to="/">About</Link><span>•</span><a href={`mailto:${import.meta.env.VITE_SUPPORT_EMAIL || "support@neurality.in"}`}>Help</a><span>•</span><Link to="/privacy">Privacy</Link><span>•</span><Link to="/terms">Terms</Link><span>•</span><Link to="/community-guidelines">Guidelines</Link>
               </div>
               <div className="mt-2 text-[11px] uppercase tracking-wider" style={{ color: "var(--text-muted)" }}>
-                © 2026 Neurality
+                © {new Date().getFullYear()} Neurality
               </div>
             </div>
           </div>

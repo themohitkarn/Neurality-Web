@@ -13,6 +13,8 @@ import {
   Heart,
   Send,
   Shield,
+  Menu,
+  X,
 } from "lucide-react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 
@@ -30,7 +32,7 @@ const sidebarNavItemClass = ({ isActive }) =>
   }`;
 
 const desktopPrimaryItems = [
-  { to: "/", label: "Orbit", icon: Home },
+  { to: "/home", label: "Orbit", icon: Home },
   { to: "/stalk", label: "Stalk", icon: Search },
   { to: "/drop", label: "Drop", icon: SquarePlus },
   { to: "/beat", label: "Beats", icon: Film },
@@ -49,6 +51,7 @@ export default function Navbar({ onLogout }) {
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
   const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Fetch unread notifications count on mount + poll every 30s
   useEffect(() => {
@@ -107,7 +110,7 @@ export default function Navbar({ onLogout }) {
         }}
       >
         <div className="flex items-center justify-between px-4 py-2.5">
-          <Link to="/" className="flex items-center gap-2">
+          <Link to="/home" className="flex items-center gap-2">
             <span
               className="text-xl font-bold tracking-tight"
               style={{
@@ -121,6 +124,9 @@ export default function Navbar({ onLogout }) {
           </Link>
 
           <div className="flex items-center gap-1">
+            <button type="button" className="btn-icon" aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((open) => !open)} style={{ width: 36, height: 36, background: "transparent" }}>
+              {mobileMenuOpen ? <X size={22} /> : <Menu size={22} />}
+            </button>
             <Link
               to="/notifications"
               className="btn-icon relative"
@@ -143,6 +149,12 @@ export default function Navbar({ onLogout }) {
             </Link>
           </div>
         </div>
+        {mobileMenuOpen && <nav aria-label="Mobile navigation" className="grid grid-cols-2 gap-2 border-t px-4 py-3" style={{ borderColor: "var(--border)", background: "var(--bg)" }}>
+          {desktopPrimaryItems.map(({to,label,icon:Icon}) => <NavLink key={to} to={to} onClick={() => setMobileMenuOpen(false)} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm" style={{ color: "var(--text-primary)" }}><Icon size={17}/>{label}</NavLink>)}
+          <NavLink to={`/profile/${user?.id || ""}`} onClick={() => setMobileMenuOpen(false)} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm" style={{ color: "var(--text-primary)" }}><UserCircle2 size={17}/>Profile</NavLink>
+          <NavLink to="/settings" onClick={() => setMobileMenuOpen(false)} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm" style={{ color: "var(--text-primary)" }}><Settings2 size={17}/>Settings</NavLink>
+          <button type="button" onClick={onLogout} className="flex items-center gap-2 rounded-lg px-3 py-2 text-left text-sm text-red-400"><LogOut size={17}/>Log out</button>
+        </nav>}
       </header>
 
       {/* ── Desktop Sidebar ── */}
@@ -153,7 +165,7 @@ export default function Navbar({ onLogout }) {
           borderRight: "1px solid var(--border)",
         }}
       >
-        <Link to="/" className="flex items-center gap-3 px-4 mb-8">
+        <Link to="/home" className="flex items-center gap-3 px-4 mb-8">
           <span
             className="text-xl font-bold tracking-tight"
             style={{

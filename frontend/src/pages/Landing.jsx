@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Camera, /* baaki icons jo already hain */ } from "lucide-react";
 import { ArrowRight, Check, Heart, LockKeyhole, Menu, MessageCircle, Radio, ShieldCheck, Sparkles, UsersRound, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import Footer from "../components/Footer";

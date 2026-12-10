@@ -11,6 +11,7 @@ class MessageRequest(db.Model):
     sender_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
     receiver_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False, index=True)
     status = db.Column(db.String(20), nullable=False, default="pending", index=True)
+    first_message = db.Column(db.String(500), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
     responded_at = db.Column(db.DateTime, nullable=True)
 
@@ -39,6 +40,7 @@ class MessageRequest(db.Model):
         return {
             "id": self.id,
             "status": self.status,
+            "first_message": self.first_message,
             "direction": direction,
             "created_at": self.created_at.isoformat(),
             "responded_at": self.responded_at.isoformat() if self.responded_at else None,

@@ -250,6 +250,9 @@ def login():
 
     user = matched_user
 
+    if getattr(user, "account_type", None) == "banned":
+        return jsonify({"message": "This account has been suspended."}), 403
+
     client_ip = get_client_ip()
     user_agent = request.headers.get("User-Agent", "")
 
@@ -351,6 +354,8 @@ def google_login():
     user = User.query.filter(User.email_lower == email).first()
     if not user:
         return jsonify({"message": "No account uses this Google email. Create an account first."}), 404
+    if getattr(user, "account_type", None) == "banned":
+        return jsonify({"message": "This account has been suspended."}), 403
 
     client_ip = get_client_ip()
     session = DeviceSession(user_id=user.id, ip_address=client_ip,
@@ -469,6 +474,9 @@ def login_verify():
 
     if not user:
         return jsonify({"message": "User not found."}), 404
+
+    if getattr(user, "account_type", None) == "banned":
+        return jsonify({"message": "This account has been suspended."}), 403
 
     # 2. Gather all active identifiers for this user to locate the pending OTP
     allowed_identifiers = [user.username]
@@ -706,21 +714,20 @@ def delete_account():
         current_app.logger.error("Account deletion failed at %s on %s (%s).", stage, failed_table, type(exc).__name__)
         return jsonify({"message": "Unable to delete account. Please try again."}), 500
 
-    cloudinary_images = []
     for media_path in media_paths:
         if not media_path:
             continue
-        if str(media_path).startswith("https://res.cloudinary.com/"):
-            cloudinary_images.append(str(media_path))
-            continue
-        if str(media_path).startswith(("http://", "https://")):
-            continue
         try:
-            if str(media_path).startswith("videos/") or Path(str(media_path)).suffix.lower() in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp", ".ogv"}:
+            if (
+                str(media_path).startswith(("videos/", "cld-auth/video/"))
+                or "/video/" in str(media_path)
+                or Path(str(media_path)).suffix.lower()
+                in {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi", ".mpeg", ".mpg", ".3gp", ".ogv"}
+            ):
                 delete_video(str(media_path).removeprefix("videos/"))
             else:
                 delete_image(str(media_path))
-        except OSError:
+        except Exception:
             current_app.logger.warning("Could not remove an account media file.")
     for public_id in cloudinary_video_ids:
         try:
@@ -728,20 +735,6 @@ def delete_account():
             delete_video_from_cloudinary(public_id)
         except Exception:
             current_app.logger.warning("Could not remove an account video from remote storage.")
-    for remote_url in cloudinary_images:
-        try:
-            from urllib.parse import urlsplit
-            parts = urlsplit(remote_url).path.split("/")
-            upload_index = parts.index("upload")
-            public_parts = parts[upload_index + 1:]
-            if public_parts and re.fullmatch(r"v\d+", public_parts[0]):
-                public_parts = public_parts[1:]
-            if public_parts:
-                public_id = re.sub(r"\.[A-Za-z0-9]+$", "", "/".join(public_parts))
-                import cloudinary.uploader
-                cloudinary.uploader.destroy(public_id, resource_type="image")
-        except Exception:
-            current_app.logger.warning("Could not remove an account image from remote storage.")
     return jsonify({"message": "Account deleted successfully."})
 
 
@@ -1001,14 +994,17 @@ def link_identifier():
     if not verification_id:
         return jsonify({"message": "Please verify this identifier with an OTP first."}), 400
 
+    if identifier_type not in {"email", "phone"}:
+        return jsonify({"message": "Invalid identifier type."}), 400
+    value = value.lower() if identifier_type == "email" else value
     verification = OtpVerification.query.filter_by(
         id=verification_id,
-        identifier=value.lower() if identifier_type == "email" else value,
+        identifier=value,
         purpose="link_identifier",
         is_verified=True
     ).first()
 
-    if not verification:
+    if not verification or verification.expires_at < datetime.utcnow():
         return jsonify({"message": "Invalid or expired verification. Please verify the identifier first."}), 400
         
     if identifier_type == "email":
@@ -1019,14 +1015,71 @@ def link_identifier():
         g.current_user.email = value
     elif identifier_type == "phone":
         g.current_user.phone_number = value
-    else:
-        return jsonify({"message": "Invalid identifier type."}), 400
-        
-    db.session.commit()
+    try:
+        db.session.delete(verification)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"message": "This identifier is already linked to another account."}), 409
     return jsonify({
         "message": f"Successfully linked {identifier_type}.",
         "user": g.current_user.to_dict(viewer_id=g.current_user.id, include_email=True, include_settings=True)
     })
+
+
+@auth_bp.post("/link-identifier/otp/send")
+@limiter.limit("5 per minute")
+@token_required
+def send_link_identifier_otp():
+    payload = _get_payload()
+    identifier_type = payload.get("type")
+    value = (payload.get("value") or "").strip()
+    if identifier_type not in {"email", "phone"} or not value:
+        return jsonify({"message": "Choose a valid email address or phone number."}), 400
+    if identifier_type == "email":
+        value = value.lower()
+        if not EMAIL_REGEX.fullmatch(value):
+            return jsonify({"message": "Enter a valid email address."}), 400
+        used = User.query.filter(User.email_lower == value, User.id != g.current_user.id).first()
+    else:
+        if not re.fullmatch(r"\+[1-9]\d{7,14}", value):
+            return jsonify({"message": "Enter a phone number in international format."}), 400
+        used = User.query.filter(User.phone_number == value, User.id != g.current_user.id).first()
+    if used:
+        return jsonify({"message": "This identifier is already linked to another account."}), 409
+
+    delivery = generate_and_dispatch_otp(value, "link_identifier", {
+        "ip": request.remote_addr,
+        "device": parse_device_name(request.headers.get("User-Agent", "")),
+        "location": None,
+    })
+    status_code = delivery.get("status_code", 503)
+    return jsonify({"message": delivery.get("message", "Unable to send a verification code.")}), status_code
+
+
+@auth_bp.post("/link-identifier/otp/verify")
+@limiter.limit("10 per minute")
+@token_required
+def verify_link_identifier_otp():
+    payload = _get_payload()
+    identifier_type = payload.get("type")
+    value = (payload.get("value") or "").strip()
+    otp = (payload.get("otp") or "").strip()
+    if identifier_type not in {"email", "phone"} or not value or not re.fullmatch(r"\d{6}", otp):
+        return jsonify({"message": "Enter the identifier and six-digit verification code."}), 400
+    value = value.lower() if identifier_type == "email" else value
+    verification = OtpVerification.query.filter_by(identifier=value, purpose="link_identifier", is_verified=False).order_by(OtpVerification.created_at.desc()).first()
+    if not verification or verification.expires_at < datetime.utcnow():
+        return jsonify({"message": "The code is invalid or expired. Request a new one."}), 400
+    if verification.attempts >= 5:
+        return jsonify({"message": "Too many attempts. Request a new code."}), 429
+    if verification.otp != hash_otp(otp):
+        verification.attempts += 1
+        db.session.commit()
+        return jsonify({"message": "The verification code is incorrect."}), 400
+    verification.is_verified = True
+    db.session.commit()
+    return jsonify({"message": "Identifier verified.", "verification_id": verification.id})
 
 
 @auth_bp.post("/unlink-identifier")

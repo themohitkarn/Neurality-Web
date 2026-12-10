@@ -12,17 +12,20 @@ import multer from "multer";
 import path from "path";
 import fs from "fs";
 import { randomUUID } from "crypto";
-import { socketAuthMiddleware, AuthenticatedSocket } from "./middlewares/auth";
+import { Prisma } from "@prisma/client";
+import { socketAuthMiddleware, restAuthMiddleware, AuthenticatedSocket } from "./middlewares/auth";
 import prisma from "./utils/prisma";
 import redis from "./utils/redis";
 import { messageQueue } from "./queues/messageQueue";
 
-import { registerMessageHandler } from "./handlers/messageHandler";
+import { registerMessageHandler, autoJoinUserConversations, buildMessageTargetRooms } from "./handlers/messageHandler";
 import { registerPresenceHandler } from "./handlers/presenceHandler";
 import { registerCallHandler } from "./handlers/callHandler";
 import { registerGroupHandler } from "./handlers/groupHandler";
 import { registerPrivacyHandler } from "./handlers/privacyHandler";
 import { registerSettingsHandler } from "./handlers/settingsHandler";
+import { purgeExpiredMessages } from "./utils/expiryJob";
+import { uploadGroupAvatarViaFlask } from "./utils/groupAvatar";
 
 const app = express();
 const httpServer = createServer(app);
@@ -76,29 +79,26 @@ app.get("/metrics", async (req, res) => {
 
 app.use(express.json());
 
-// --- FILE UPLOAD SETUP ---
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const uploadPath = path.join(__dirname, "../../backend/static/uploads/groups");
-    if (!fs.existsSync(uploadPath)) fs.mkdirSync(uploadPath, { recursive: true });
-    cb(null, uploadPath);
-  },
-  filename: (req, file, cb) => {
-    const extensionByType: Record<string, string> = {
-      "image/jpeg": ".jpg",
-      "image/png": ".png",
-      "image/webp": ".webp",
-    };
-    cb(null, `group_${randomUUID()}${extensionByType[file.mimetype] || ".bin"}`);
-  }
-});
+const chatRestRateBuckets = new Map<string, number[]>();
+const chatRestRateLimit = (max: number, windowMs = 60_000) => (req: any, res: any, next: any) => {
+  const userId = req.userId;
+  const key = `${userId}:${req.path}`;
+  const now = Date.now();
+  const recent = (chatRestRateBuckets.get(key) || []).filter((at) => now - at < windowMs);
+  if (recent.length >= max) return res.status(429).json({ message: "Please slow down and try again." });
+  recent.push(now);
+  chatRestRateBuckets.set(key, recent);
+  next();
+};
+
+// --- FILE UPLOAD SETUP (Memory-only; forwarded to Flask/Cloudinary) ---
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, cb) => {
-    const accepted = new Set(["image/jpeg", "image/png", "image/webp"]);
+    const accepted = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
     if (!accepted.has(file.mimetype)) {
-      cb(new Error("Only JPEG, PNG, or WebP group images are supported."));
+      cb(new Error("Only JPEG, PNG, GIF, or WebP group images are supported."));
       return;
     }
     cb(null, true);
@@ -131,19 +131,22 @@ subClient.on("message", (channel, message) => {
   if (channel === "realtime:internal") {
     try {
       const data = JSON.parse(message);
-      console.log(`[Redis] ACK: Internal message received for room ${data.room}`);
-      io.to(data.room).emit(data.event, data.payload);
+      const target = Array.isArray(data.rooms) && data.rooms.length > 0 ? data.rooms : data.room;
+      console.log(`[Redis] ACK: Internal message received for target ${Array.isArray(target) ? target.join(",") : target}`);
+      if (target) {
+        io.to(target).emit(data.event, data.payload);
+      }
     } catch (e) {
       console.error("[Redis] Failed to parse internal message", e);
     }
   }
 });
 
-io.on("connection", async (socket: AuthenticatedSocket) => {
+io.on("connection", (socket: AuthenticatedSocket) => {
   const userId = socket.user?.id;
   if (!userId) return socket.disconnect();
 
-  // Register Modular Handlers
+  // Register Modular Handlers synchronously before awaiting async DB room joins
   registerPresenceHandler(io, socket);
   registerMessageHandler(io, socket);
   registerCallHandler(io, socket);
@@ -151,23 +154,17 @@ io.on("connection", async (socket: AuthenticatedSocket) => {
   registerPrivacyHandler(io, socket);
   registerSettingsHandler(io, socket);
 
+  socket.on("ping", (cb?: () => void) => {
+    if (typeof cb === "function") cb();
+  });
+
+  // Auto-join all conversation rooms on every connect / reconnect
+  void autoJoinUserConversations(socket, userId);
+
   console.log("[Neurality] Authenticated socket connected.");
 });
 
 // --- REST API FOR HISTORY ---
-import jwt from "jsonwebtoken";
-
-const restAuthMiddleware = (req: express.Request, res: express.Response, next: express.NextFunction) => {
-  const token = req.headers.authorization?.split(" ")[1];
-  if (!token) return res.status(401).json({ message: "No token provided" });
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET!) as { user_id: number };
-    (req as any).userId = decoded.user_id;
-    next();
-  } catch (err) {
-    res.status(401).json({ message: "Invalid token" });
-  }
-};
 
 app.get("/api/conversations", restAuthMiddleware, async (req, res) => {
   const userId = (req as any).userId;
@@ -177,9 +174,10 @@ app.get("/api/conversations", restAuthMiddleware, async (req, res) => {
 
     const dbQuery = prisma.conversations.findMany({
       where: { members: { some: { user_id: userId } } },
+      take: 100,
       include: { 
         members: { include: { user: { select: { id: true, username: true, profile_pic: true } } } }, 
-        messages: { orderBy: { created_at: 'desc' }, take: 1 },
+        messages: { where: { is_deleted: false, deletions: { none: { user_id: userId } } }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }], take: 1 },
         chat_settings: { where: { user_id: userId } }
       },
       orderBy: { updated_at: 'desc' }
@@ -189,6 +187,30 @@ app.get("/api/conversations", restAuthMiddleware, async (req, res) => {
     
     // 10s Timeout protection
     const rawConvs = (await Promise.race([dbQuery, timeout])) as any[];
+
+    const now = new Date();
+    const myMemberships = rawConvs.map((conv) => {
+      const me = (conv.members || []).find((m: any) => m.user_id === userId);
+      return { convId: conv.id, lastReadAt: me?.last_read_at || null };
+    });
+
+    const unreadCounts = await Promise.all(
+      myMemberships.map(async ({ convId, lastReadAt }) => {
+        const count = await prisma.messages.count({
+          where: {
+            conversation_id: convId,
+            sender_id: { not: userId },
+            is_deleted: false,
+            deletions: { none: { user_id: userId } },
+            reads: { none: { user_id: userId } },
+            ...(lastReadAt ? { created_at: { gt: lastReadAt } } : {}),
+            OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+          },
+        });
+        return [convId, count] as const;
+      })
+    );
+    const unreadByConversation = new Map(unreadCounts);
     
     console.log(`[REST] DB Query took ${Date.now() - startTime}ms. Fetched ${rawConvs.length} convs.`);
 
@@ -203,6 +225,7 @@ app.get("/api/conversations", restAuthMiddleware, async (req, res) => {
         created_at: conv.created_at ? new Date(conv.created_at).toISOString() : null,
         updated_at: conv.updated_at ? new Date(conv.updated_at).toISOString() : null,
         chat_settings: conv.chat_settings || [],
+        unread_count: unreadByConversation.get(conv.id) || 0,
         members: (conv.members || []).map((m: any) => ({
           user_id: m.user_id,
           role: m.role || "member",
@@ -245,13 +268,28 @@ app.post("/api/groups/create", restAuthMiddleware, upload.single("group_pic"), a
     userIds = members.split(',').map(id => parseInt(id.trim()));
   }
 
+  let avatarUrl: string | null = null;
+  if (req.file) {
+    try {
+      avatarUrl = await uploadGroupAvatarViaFlask(
+        req.file,
+        req.headers.authorization
+      );
+    } catch (uploadErr: any) {
+      console.error("Group avatar upload error:", uploadErr?.message);
+      return res.status(uploadErr?.statusCode || 502).json({
+        message: "Unable to upload group avatar.",
+      });
+    }
+  }
+
   try {
     const conversation = await prisma.conversations.create({
       data: {
         type: "group",
         name: name,
         description: description,
-        avatar: req.file ? `/static/uploads/groups/${req.file.filename}` : null,
+        avatar: avatarUrl,
         members: {
           create: [
             { user_id: userId, role: "admin" },
@@ -277,6 +315,7 @@ app.get("/api/chat/dm/:targetUserId", restAuthMiddleware, async (req, res) => {
   if (isNaN(targetUserId)) return res.status(400).json({ message: "Invalid user ID" });
 
   try {
+    const now = new Date();
     let conversation = await prisma.conversations.findFirst({
       where: {
         type: "direct",
@@ -290,7 +329,8 @@ app.get("/api/chat/dm/:targetUserId", restAuthMiddleware, async (req, res) => {
         messages: {
           where: { 
             is_deleted: false,
-            deletions: { none: { user_id: userId } }
+            deletions: { none: { user_id: userId } },
+            OR: [{ expires_at: null }, { expires_at: { gt: now } }]
           },
           include: { 
             sender: { select: { id: true, username: true, profile_pic: true } },
@@ -299,7 +339,8 @@ app.get("/api/chat/dm/:targetUserId", restAuthMiddleware, async (req, res) => {
             reply_to: { select: { id: true, content: true, sender_id: true, type: true, is_deleted: true } },
             edits: { orderBy: { edited_at: 'desc' }, take: 1 }
           },
-          orderBy: { created_at: 'asc' }
+          orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+          take: 100
         }
       }
     });
@@ -318,7 +359,7 @@ app.get("/api/chat/dm/:targetUserId", restAuthMiddleware, async (req, res) => {
         include: {
           chat_settings: { where: { user_id: userId } },
           messages: {
-            where: { is_deleted: false },
+            where: { is_deleted: false, OR: [{ expires_at: null }, { expires_at: { gt: now } }] },
             include: { 
               sender: { select: { id: true, username: true, profile_pic: true } },
               reactions: { include: { user: { select: { id: true, username: true } } } },
@@ -326,24 +367,33 @@ app.get("/api/chat/dm/:targetUserId", restAuthMiddleware, async (req, res) => {
               edits: { orderBy: { edited_at: 'desc' }, take: 1 },
               reply_to: { select: { id: true, content: true, sender_id: true, type: true, is_deleted: true } }
             },
-            orderBy: { created_at: 'asc' }
+            orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+            take: 100
           }
         }
       });
     }
 
     // Tag messages with is_mine for the requesting user
-    const messages = (conversation!.messages || []).map((m: any) => ({
+    const messages = [...(conversation!.messages || [])].reverse().map((m: any) => ({
       ...m,
       is_mine: m.sender_id === userId,
       is_read: m.reads?.some((r: any) => r.user_id !== m.sender_id) || false
     }));
 
+    const pinnedRows = await prisma.pinned_messages.findMany({
+      where: { conversation_id: conversation!.id },
+      orderBy: { pinned_at: "desc" },
+    });
+    const visibleById = new Map(messages.map((m: any) => [m.id, m]));
+    const pinnedMessages = pinnedRows.map((p: any) => visibleById.get(p.message_id)).filter(Boolean);
+
     res.json({ 
       conversation: { 
         id: conversation!.id, 
         type: conversation!.type,
-        settings: (conversation as any).chat_settings?.[0] || {}
+        settings: (conversation as any).chat_settings?.[0] || {},
+        pinned_messages: pinnedMessages
       }, 
       messages 
     });
@@ -366,23 +416,130 @@ app.get("/api/messages/:conversationId", restAuthMiddleware, async (req, res) =>
       return res.status(403).json({ message: "Unauthorized: You are not a member of this conversation." });
     }
 
-    const messages = await prisma.messages.findMany({
-      where: { 
+    const now = new Date();
+    const limitValue = Number.parseInt(String(req.query.limit || "50"), 10);
+    const limit = Number.isFinite(limitValue) ? Math.min(Math.max(limitValue, 1), 100) : 50;
+    const cursorMessage = typeof req.query.cursor === "string" ? await prisma.messages.findFirst({ where: { id: req.query.cursor, conversation_id: conversationId }, select: { created_at: true, id: true } }) : null;
+    const where: any = {
         conversation_id: conversationId, 
         is_deleted: false,
-        deletions: { none: { user_id: userId } }
-      },
-      include: { 
-        reactions: { include: { user: { select: { id: true, username: true } } } }, 
-        reply_to: { select: { id: true, content: true, sender_id: true, type: true, is_deleted: true } },
-        sender: { select: { id: true, username: true, profile_pic: true } }
-      },
-      orderBy: { created_at: 'asc' }
+        deletions: { none: { user_id: userId } },
+        OR: [{ expires_at: null }, { expires_at: { gt: now } }],
+        ...(cursorMessage ? { OR: [{ created_at: { lt: cursorMessage.created_at } }, { created_at: cursorMessage.created_at, id: { lt: cursorMessage.id } }] } : {}),
+      };
+    const [messagesRaw, convSettings, pinnedRows] = await Promise.all([
+      prisma.messages.findMany({
+        where,
+        take: limit + 1,
+        include: { 
+          reactions: { include: { user: { select: { id: true, username: true } } } }, 
+          reads: true,
+          reply_to: { select: { id: true, content: true, sender_id: true, type: true, is_deleted: true } },
+          sender: { select: { id: true, username: true, profile_pic: true } }
+        },
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }]
+      }),
+      prisma.chat_settings.findFirst({ where: { conversation_id: conversationId, user_id: userId } }),
+      prisma.pinned_messages.findMany({ where: { conversation_id: conversationId }, orderBy: { pinned_at: "desc" } }),
+    ]);
+    const hasMore = messagesRaw.length > limit;
+    const pageMessages = messagesRaw.slice(0, limit).reverse().map((m: any) => ({
+      ...m,
+      is_mine: m.sender_id === userId,
+      is_read: m.reads?.some((r: any) => r.user_id !== m.sender_id) || false,
+    }));
+    const visibleById = new Map(pageMessages.map((m: any) => [m.id, m]));
+    const pinnedMessages = pinnedRows.map((p: any) => visibleById.get(p.message_id)).filter(Boolean);
+    res.json({
+      conversation: { id: conversationId, settings: convSettings || {}, pinned_messages: pinnedMessages },
+      messages: pageMessages,
+      next_cursor: hasMore ? messagesRaw[limit - 1].id : null,
+      has_next: hasMore,
+      limit,
     });
-    res.json({ messages });
   } catch (err) {
     console.error("Messages fetch error:", err);
     res.status(500).json({ message: "Internal server error" });
+  }
+});
+
+app.post("/api/conversations/:conversationId/clear-history", restAuthMiddleware, chatRestRateLimit(3), async (req, res) => {
+  const conversationId = String(req.params.conversationId || "");
+  const userId = (req as any).userId;
+  try {
+    const member = await prisma.conversation_members.findFirst({ where: { conversation_id: conversationId, user_id: userId } });
+    if (!member) return res.status(404).json({ message: "Conversation not found." });
+    let cursor: string | undefined;
+    let removed = 0;
+    for (;;) {
+      const page = await prisma.messages.findMany({
+        where: { conversation_id: conversationId, is_deleted: false, ...(cursor ? { id: { gt: cursor } } : {}) },
+        select: { id: true },
+        orderBy: { id: "asc" },
+        take: 500,
+      });
+      if (!page.length) break;
+      await prisma.message_deletions.createMany({ data: page.map((item) => ({ message_id: item.id, user_id: userId })), skipDuplicates: true });
+      removed += page.length;
+      cursor = page[page.length - 1].id;
+      if (page.length < 500) break;
+    }
+    await prisma.conversation_members.updateMany({
+      where: { conversation_id: conversationId, user_id: userId },
+      data: { last_read_at: new Date() },
+    });
+    io.to(`user:${userId}`).emit("messages_read", { conversationId });
+    return res.json({ message: "Conversation history cleared for your account.", deleted_count: removed });
+  } catch (error) {
+    console.error("Conversation history clear failed.");
+    return res.status(503).json({ message: "Unable to clear conversation history." });
+  }
+});
+
+app.get("/api/conversations/:conversationId/search", restAuthMiddleware, chatRestRateLimit(30), async (req, res) => {
+  const conversationId = String(req.params.conversationId || "");
+  const userId = (req as any).userId;
+  const queryText = typeof req.query.q === "string" ? req.query.q.trim() : "";
+  const limitValue = Number.parseInt(String(req.query.limit || "20"), 10);
+  const limit = Number.isFinite(limitValue) ? Math.min(Math.max(limitValue, 1), 50) : 20;
+  if (queryText.length < 2 || queryText.length > 100) return res.status(400).json({ message: "Enter a search between 2 and 100 characters." });
+  try {
+    const member = await prisma.conversation_members.findFirst({ where: { conversation_id: conversationId, user_id: userId } });
+    if (!member) return res.status(404).json({ message: "Conversation not found." });
+    let cursorDate: Date | null = null;
+    let cursorId: string | null = null;
+    if (typeof req.query.cursor === "string") {
+      try {
+        const decoded = Buffer.from(req.query.cursor, "base64url").toString("utf8");
+        const splitAt = decoded.indexOf("|");
+        cursorDate = new Date(decoded.slice(0, splitAt));
+        cursorId = decoded.slice(splitAt + 1);
+        if (splitAt < 1 || Number.isNaN(cursorDate.getTime()) || !cursorId) throw new Error("invalid cursor");
+      } catch {
+        return res.status(400).json({ message: "Invalid search cursor." });
+      }
+    }
+    const rows = await prisma.$queryRaw<any[]>(Prisma.sql`
+      SELECT m.id, m.conversation_id, m.sender_id, m.content, m.type, m.created_at,
+             ts_headline('simple', coalesce(m.content, ''), websearch_to_tsquery('simple', ${queryText})) AS snippet
+      FROM messages AS m
+      WHERE m.conversation_id = ${conversationId}
+        AND m.is_deleted = FALSE
+        AND (m.expires_at IS NULL OR m.expires_at > CURRENT_TIMESTAMP)
+        AND m.search_vector @@ websearch_to_tsquery('simple', ${queryText})
+        AND NOT EXISTS (SELECT 1 FROM message_deletions d WHERE d.message_id = m.id AND d.user_id = ${userId})
+        AND (${cursorDate}::timestamp IS NULL OR (m.created_at, m.id) < (${cursorDate}::timestamp, ${cursorId}::text))
+      ORDER BY m.created_at DESC, m.id DESC
+      LIMIT ${limit + 1}
+    `);
+    const hasMore = rows.length > limit;
+    const messages = rows.slice(0, limit);
+    const last = messages[messages.length - 1];
+    const nextCursor = hasMore && last ? Buffer.from(`${new Date(last.created_at).toISOString()}|${last.id}`).toString("base64url") : null;
+    return res.json({ messages, next_cursor: nextCursor, has_next: hasMore, limit });
+  } catch (error) {
+    console.error("Conversation search failed.");
+    return res.status(503).json({ message: "Search is temporarily unavailable." });
   }
 });
 
@@ -519,8 +676,11 @@ app.post("/api/chat/share", restAuthMiddleware, async (req, res) => {
         include: { sender: { select: { id: true, username: true, profile_pic: true } } }
       });
 
-      // Emit realtime
-      io.to(`conversation:${conv.id}`).emit("message:received", { ...message, is_mine: false });
+      // Emit realtime to conversation room and both users' personal rooms
+      io.to(buildMessageTargetRooms(conv.id, [{ user_id: userId }, { user_id: targetId }])).emit("message:received", {
+        ...message,
+        is_mine: false,
+      });
       
       // If the sender is also in a room for this conversation (they usually are if they just sent it)
       // but message:received is for others. The sender gets message:sent.
@@ -538,14 +698,9 @@ app.post("/api/chat/share", restAuthMiddleware, async (req, res) => {
 // ── CRON JOBS ──
 cron.schedule("* * * * *", async () => {
   try {
-    const expired = await prisma.messages.deleteMany({
-      where: {
-        expires_at: { lt: new Date() },
-        is_vanish: true
-      }
-    });
-    if (expired.count > 0) {
-      console.log(`[Vanish] Purged ${expired.count} expired signals.`);
+    const purgedCount = await purgeExpiredMessages(prisma, io);
+    if (purgedCount > 0) {
+      console.log(`[Vanish] Purged ${purgedCount} expired signals.`);
     }
   } catch (err) {
     console.error("Vanish cron error:", err);

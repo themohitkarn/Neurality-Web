@@ -1,8 +1,8 @@
 from flask import Blueprint, g, jsonify, request
 
 from extensions import db
-from models.social import Notification
-from utils.jwt_helper import token_required
+from models.social import MutedUser, Notification
+from utils.jwt_helper import internal_api_required, token_required
 
 
 notification_bp = Blueprint("notifications", __name__)
@@ -32,13 +32,16 @@ def get_notifications():
     page = max(int(request.args.get("page", 1)), 1)
     per_page = min(max(int(request.args.get("per_page", 20)), 1), 50)
 
-    unread_count = Notification.query.filter_by(user_id=g.current_user.id, is_read=False).count()
+    muted_ids = db.session.query(MutedUser.muted_user_id).filter_by(user_id=g.current_user.id)
+    visible_query = Notification.query.filter_by(user_id=g.current_user.id).filter(
+        (Notification.actor_id.is_(None)) | (~Notification.actor_id.in_(muted_ids))
+    )
+    unread_count = visible_query.filter(Notification.is_read.is_(False)).count()
 
     from sqlalchemy.orm import joinedload
     pagination = (
-        Notification.query
+        visible_query
         .options(joinedload(Notification.actor))
-        .filter_by(user_id=g.current_user.id)
         .order_by(Notification.created_at.desc())
         .paginate(page=page, per_page=per_page, error_out=False)
     )
@@ -72,18 +75,23 @@ def mark_as_read():
 @notification_bp.get("/unread-count")
 @token_required
 def unread_count():
-    count = Notification.query.filter_by(user_id=g.current_user.id, is_read=False).count()
+    muted_ids = db.session.query(MutedUser.muted_user_id).filter_by(user_id=g.current_user.id)
+    count = Notification.query.filter_by(user_id=g.current_user.id, is_read=False).filter(
+        (Notification.actor_id.is_(None)) | (~Notification.actor_id.in_(muted_ids))
+    ).count()
     return jsonify({"unread_count": count})
 
 @notification_bp.post("/internal/send-push")
+@internal_api_required
 def internal_send_push():
-    # Security check: in production, use a shared secret key in headers
-    # For now, we trust the internal network
     data = request.get_json(silent=True) or {}
     user_id = data.get("user_id")
     title = data.get("title")
     body = data.get("body")
     type_ = data.get("type")
+
+    if not user_id:
+        return jsonify({"success": False, "message": "user_id is required."}), 400
     
     from models import User
     from utils.notifications import send_push_notification

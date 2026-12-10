@@ -51,6 +51,10 @@ class User(db.Model):
     failed_login_attempts = db.Column(db.Integer, nullable=False, default=0)
     lockout_until = db.Column(db.DateTime, nullable=True)
     token_version = db.Column(db.Integer, nullable=False, default=1)
+    app_lock_pin_hash = db.Column(db.String(255), nullable=True)
+    app_lock_failed_attempts = db.Column(db.Integer, nullable=False, default=0)
+    app_lock_lockout_count = db.Column(db.Integer, nullable=False, default=0)
+    app_lock_lockout_until = db.Column(db.DateTime, nullable=True)
     
     # Granular privacy
     who_can_comment = db.Column(db.String(20), nullable=False, default="everyone")  # everyone, followers, nobody
@@ -206,6 +210,7 @@ class User(db.Model):
 
         if include_email:
             payload["email"] = self.email
+            payload["phone_number"] = self.phone_number
 
         if include_settings:
             import json
@@ -215,6 +220,9 @@ class User(db.Model):
                     meta = json.loads(self.theme_metadata)
                 except Exception:
                     pass
+            from models.webauthn_credential import WebAuthnCredential
+            passkey_count = WebAuthnCredential.query.filter_by(user_id=self.id).count()
+            locked_until = self.app_lock_lockout_until
             payload["settings"] = {
                 "theme_preference": self.theme_preference or "system",
                 "is_private": bool(self.is_private),
@@ -230,7 +238,14 @@ class User(db.Model):
                 "who_can_comment": self.who_can_comment or "everyone",
                 "who_can_tag": self.who_can_tag or "everyone",
                 "story_privacy": self.story_privacy or "everyone",
-                **meta
+                **meta,
+                "app_lock_has_pin": bool(self.app_lock_pin_hash),
+                "app_lock_passkey_count": passkey_count,
+                "app_lock_locked_until": (
+                    locked_until.isoformat() + "Z"
+                    if locked_until and not locked_until.tzinfo
+                    else (locked_until.isoformat() if locked_until else None)
+                ),
             }
             payload["theme_preference"] = self.theme_preference or "system"
 

@@ -12,6 +12,12 @@ import { UnreadProvider } from "./context/UnreadContext";
 import { CommunicationProvider } from "./context/CommunicationContext";
 import { MediaProvider } from "./context/MediaContext";
 import { isNative, setStatusBarColor, setStatusBarStyle } from "./utils/capacitor";
+import "@fontsource/inter/latin-400.css";
+import "@fontsource/inter/latin-500.css";
+import "@fontsource/inter/latin-600.css";
+import "@fontsource/inter/latin-700.css";
+import "@fontsource/inter/latin-800.css";
+import "@fontsource/inter/latin-900.css";
 import "./index.css";
 
 

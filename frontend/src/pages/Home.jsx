@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import Avatar from "../components/Avatar";
 import PostCard from "../components/PostCard";
@@ -10,11 +10,12 @@ import StoryBar from "../components/StoryBar";
 import StoryCreator from "../components/StoryCreator";
 import StoryViewer from "../components/StoryViewer";
 import { useAuth } from "../context/AuthContext";
-import { aiApi, commentApi, getErrorMessage, postApi, storyApi } from "../services/api";
+import { aiApi, authApi, commentApi, getErrorMessage, postApi, storyApi, userApi } from "../services/api";
 
 
 export default function Home() {
-  const { user, setUser } = useAuth();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const [posts, setPosts] = useState([]);
   const [stories, setStories] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -25,10 +26,64 @@ export default function Home() {
   const [activeStoryGroup, setActiveStoryGroup] = useState(null);
   const [isCreatorOpen, setIsCreatorOpen] = useState(false);
   const [sharedContent, setSharedContent] = useState(null);
+  const [suggestedUsers, setSuggestedUsers] = useState([]);
+  const [suggestionsLoading, setSuggestionsLoading] = useState(true);
+  const [followingSuggestionId, setFollowingSuggestionId] = useState(null);
 
   const sentinelRef = useRef(null);
   const nextPageRef = useRef(2);
   const nextCursorRef = useRef(null);
+  const likeInFlightRef = useRef(new Set());
+  const commentInFlightRef = useRef(false);
+  const storyInFlightRef = useRef(false);
+
+  useEffect(() => {
+    let active = true;
+    setSuggestionsLoading(true);
+    userApi.onboardingSuggestions()
+      .then(({ data }) => {
+        if (!active) return;
+        setSuggestedUsers((data.users || []).filter((suggestion) =>
+          String(suggestion.id) !== String(user?.id)
+          && !suggestion.is_following
+          && !suggestion.following
+          && !suggestion.follow_requested
+        ));
+      })
+      .catch(() => {
+        if (active) setSuggestedUsers([]);
+      })
+      .finally(() => {
+        if (active) setSuggestionsLoading(false);
+      });
+    return () => { active = false; };
+  }, [user?.id]);
+
+  const followSuggestedUser = async (suggestion) => {
+    if (followingSuggestionId != null) return;
+    setFollowingSuggestionId(suggestion.id);
+    try {
+      const { data } = await userApi.toggleFollow(suggestion.id);
+      setSuggestedUsers((current) => current.map((person) => person.id === suggestion.id
+        ? { ...person, is_following: Boolean(data.following), follow_requested: Boolean(data.follow_requested) }
+        : person));
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setFollowingSuggestionId(null);
+    }
+  };
+
+  const handleSwitchAccount = async () => {
+    try {
+      await authApi.logout();
+    } catch {
+      // Clear the local session even when the network is unavailable.
+    } finally {
+      logout();
+      navigate("/login", { replace: true });
+    }
+  };
 
   const fetchStories = async () => {
     try {
@@ -40,6 +95,8 @@ export default function Home() {
   };
 
   const handlePublishStory = async (formData) => {
+    if (storyInFlightRef.current || creatingStory) return;
+    storyInFlightRef.current = true;
     setCreatingStory(true);
     try {
       await storyApi.create(formData);
@@ -47,6 +104,7 @@ export default function Home() {
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      storyInFlightRef.current = false;
       setCreatingStory(false);
       setIsCreatorOpen(false);
       setSharedContent(null);
@@ -108,13 +166,16 @@ export default function Home() {
 
 
   const handleToggleLike = async (postId) => {
+    if (likeInFlightRef.current.has(postId)) return;
     const target = posts.find((p) => p.id === postId);
     if (!target) return;
+
+    likeInFlightRef.current.add(postId);
     const optimistic = !target.is_liked;
     setPosts((current) =>
       current.map((p) =>
         p.id === postId
-          ? { ...p, is_liked: optimistic, likes_count: p.likes_count + (optimistic ? 1 : -1) }
+          ? { ...p, is_liked: optimistic, likes_count: Math.max(0, p.likes_count + (optimistic ? 1 : -1)) }
           : p,
       ),
     );
@@ -132,16 +193,20 @@ export default function Home() {
           p.id === postId ? { ...p, is_liked: target.is_liked, likes_count: target.likes_count } : p,
         ),
       );
+    } finally {
+      likeInFlightRef.current.delete(postId);
     }
   };
 
   const handleAddComment = async (postId, content) => {
+    if (commentInFlightRef.current) return false;
+    commentInFlightRef.current = true;
     try {
       const { data } = await commentApi.add({ post_id: postId, content });
       setPosts((current) =>
         current.map((p) =>
           p.id === postId
-            ? { ...p, comments: [...p.comments, data.comment], comments_count: p.comments_count + 1 }
+            ? { ...p, comments: [...(p.comments || []), data.comment], comments_count: p.comments_count + 1 }
             : p,
         ),
       );
@@ -149,6 +214,8 @@ export default function Home() {
     } catch (err) {
       setError(getErrorMessage(err));
       return false;
+    } finally {
+      commentInFlightRef.current = false;
     }
   };
 
@@ -259,7 +326,7 @@ export default function Home() {
                       <span className="text-sm" style={{ color: "var(--text-muted)" }}>{user.full_name || "Neurality"}</span>
                     </div>
                   </Link>
-                  <button className="text-xs font-semibold text-blue-500 hover:text-blue-400 transition-colors">Switch</button>
+                  <button type="button" onClick={handleSwitchAccount} className="text-xs font-semibold text-blue-500 hover:text-blue-400 transition-colors">Switch account</button>
                 </div>
               )}
 
@@ -270,8 +337,8 @@ export default function Home() {
                   <Link to="/explore" className="text-xs font-semibold hover:text-[color:var(--text-secondary)]" style={{ color: "var(--text-primary)" }}>See All</Link>
                 </div>
                 <div className="flex flex-col gap-4">
-                  {[1, 2, 3].map((i) => (
-                    <div key={i} className="flex items-center justify-between">
+                  {suggestionsLoading ? [1, 2, 3].map((i) => (
+                    <div key={i} className="flex items-center justify-between" aria-label="Loading suggestions">
                       <div className="flex items-center gap-3">
                         <div className="w-10 h-10 rounded-full bg-[color:var(--surface)] animate-pulse" />
                         <div className="flex flex-col gap-1.5">
@@ -279,9 +346,26 @@ export default function Home() {
                           <div className="w-14 h-2 bg-[color:var(--surface)] rounded animate-pulse" />
                         </div>
                       </div>
-                      <button className="text-xs font-semibold text-blue-500 hover:text-blue-400 transition-colors">Follow</button>
                     </div>
-                  ))}
+                  )) : suggestedUsers.length > 0 ? suggestedUsers.slice(0, 5).map((suggestion) => (
+                    <div key={suggestion.id} className="flex items-center justify-between gap-3">
+                      <Link to={`/profile/${suggestion.id}`} className="flex min-w-0 items-center gap-3">
+                        <Avatar src={suggestion.profile_pic} name={suggestion.username} size="sm" />
+                        <span className="min-w-0 flex flex-col">
+                          <span className="truncate text-sm font-semibold" style={{ color: "var(--text-primary)" }}>{suggestion.username}</span>
+                          <span className="truncate text-xs" style={{ color: "var(--text-muted)" }}>{suggestion.full_name || "Neurality member"}</span>
+                        </span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => followSuggestedUser(suggestion)}
+                        disabled={followingSuggestionId === suggestion.id || suggestion.is_following || suggestion.follow_requested}
+                        className="shrink-0 text-xs font-semibold text-blue-500 hover:text-blue-400 disabled:opacity-60"
+                      >
+                        {suggestion.follow_requested ? "Requested" : suggestion.is_following ? "Following" : followingSuggestionId === suggestion.id ? "Sending…" : "Follow"}
+                      </button>
+                    </div>
+                  )) : <p className="text-xs" style={{ color: "var(--text-muted)" }}>No suggestions right now.</p>}
                 </div>
               </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Send, Loader2 } from "lucide-react";
 
 import BottomSheet from "./BottomSheet";
@@ -12,6 +12,7 @@ export default function BeatComments({ open, onClose, beatId }) {
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlightRef = useRef(false);
 
   useEffect(() => {
     if (!open || !beatId) return;
@@ -38,7 +39,8 @@ export default function BeatComments({ open, onClose, beatId }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!draft.trim() || submitting || !beatId) return;
+    if (!draft.trim() || submitInFlightRef.current || submitting || !beatId) return;
+    submitInFlightRef.current = true;
     hapticLight();
     const content = draft.trim();
     setSubmitting(true);
@@ -52,6 +54,7 @@ export default function BeatComments({ open, onClose, beatId }) {
     } catch (err) {
       console.error("Failed to add reel comment:", err);
     } finally {
+      submitInFlightRef.current = false;
       setSubmitting(false);
     }
   };
@@ -114,7 +117,8 @@ export default function BeatComments({ open, onClose, beatId }) {
           {draft.trim() ? (
             <button
               type="submit"
-              className="transition-transform active:scale-90"
+              disabled={submitting}
+              className="transition-transform active:scale-90 disabled:opacity-50"
               style={{ color: "var(--accent)" }}
             >
               <Send size={20} />

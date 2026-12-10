@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 
 import PostComposer from "../components/PostComposer";
@@ -24,6 +24,7 @@ export default function Drop() {
   const [mediaMeta, setMediaMeta] = useState(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const submitInFlightRef = useRef(false);
 
   const handleGenerateCaptions = async () => {
     if (!captionPrompt.trim() && !selectedFile) {
@@ -55,12 +56,15 @@ export default function Drop() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (submitInFlightRef.current || posting) return;
+
     const hasFiles = selectedFiles.length > 0 || selectedFile;
     if (!hasFiles) {
       setError("Choose a media file before posting it.");
       return;
     }
 
+    submitInFlightRef.current = true;
     setPosting(true);
     setError("");
     setMessage("");
@@ -115,6 +119,7 @@ export default function Drop() {
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      submitInFlightRef.current = false;
       setPosting(false);
     }
   };
@@ -146,7 +151,11 @@ export default function Drop() {
     });
   };
 
-  const handleSaveEditedMedia = (blob) => {
+  const handleSaveEditedMedia = ({ blob }) => {
+    if (!blob) {
+      setEditingMedia(null);
+      return;
+    }
     const editedFile = new File([blob], editingMedia.file.name, { type: "image/jpeg" });
     
     if (selectedFiles.length > 0) {

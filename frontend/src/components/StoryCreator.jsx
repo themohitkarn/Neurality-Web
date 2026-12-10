@@ -16,11 +16,13 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
   const [cameraStream, setCameraStream] = useState(null);
   const [facingMode, setFacingMode] = useState("user");
   const [flash, setFlash] = useState(false);
+  const [flashSupported, setFlashSupported] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
 
   const videoRef = useRef(null);
   const fileInputRef = useRef(null);
   const nativeCameraInputRef = useRef(null);
+  const publishInFlightRef = useRef(false);
 
   const { isPlaybackEnabled, pausePlayback, resumePlayback } = useVideoPlayback() || {};
 
@@ -75,6 +77,8 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
       cameraStream.getTracks().forEach(track => track.stop());
       setCameraStream(null);
     }
+    setFlash(false);
+    setFlashSupported(false);
   };
 
   const startCamera = async () => {
@@ -83,6 +87,10 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
         video: { facingMode },
         audio: false
       });
+      const videoTrack = stream.getVideoTracks()[0];
+      const capabilities = videoTrack?.getCapabilities?.();
+      setFlashSupported(Boolean(capabilities?.torch));
+      setFlash(false);
       setCameraStream(stream);
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -91,6 +99,25 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
     } catch (err) {
       console.error("Camera error:", err);
       alert("Unable to access camera. Please check permissions.");
+    }
+  };
+
+  const toggleFlash = async () => {
+    const videoTrack = cameraStream?.getVideoTracks?.()[0];
+    const capabilities = videoTrack?.getCapabilities?.();
+    if (!videoTrack || !capabilities?.torch || typeof videoTrack.applyConstraints !== "function") {
+      setFlash(false);
+      setFlashSupported(false);
+      return;
+    }
+
+    const nextFlash = !flash;
+    try {
+      await videoTrack.applyConstraints({ advanced: [{ torch: nextFlash }] });
+      setFlash(nextFlash);
+    } catch {
+      setFlash(false);
+      setFlashSupported(false);
     }
   };
 
@@ -136,6 +163,8 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
   };
 
   const handleEditorSave = async ({ blob, layers, paths, selectedFilter, imageRotation, adjustments }) => {
+    if (publishInFlightRef.current || isPublishing) return;
+    publishInFlightRef.current = true;
     setIsPublishing(true);
     try {
       const formData = new FormData();
@@ -171,6 +200,7 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
     } catch (err) {
       console.error("Publish error:", err);
     } finally {
+      publishInFlightRef.current = false;
       setIsPublishing(false);
     }
   };
@@ -294,8 +324,12 @@ export default function StoryCreator({ isOpen, onClose, onPublish, sharedContent
               </button>
 
               <button 
-                onClick={() => setFlash(!flash)}
-                className={`p-3 rounded-full ${flash ? "bg-yellow-400 text-black" : "bg-black/20 text-white"}`}
+                type="button"
+                onClick={toggleFlash}
+                disabled={!flashSupported}
+                aria-label={flash ? "Turn flash off" : "Turn flash on"}
+                title={flashSupported ? (flash ? "Turn flash off" : "Turn flash on") : "Flash is not supported by this camera"}
+                className={`p-3 rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${flash ? "bg-yellow-400 text-black" : "bg-black/20 text-white"}`}
               >
                 <Zap size={20} fill={flash ? "currentColor" : "none"} />
               </button>

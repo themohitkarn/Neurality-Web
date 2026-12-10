@@ -1,6 +1,6 @@
 from flask import Blueprint, g, jsonify, request
 
-from extensions import db
+from extensions import db, limiter
 from models.comment import Comment
 from models.post import Post
 from models.reel import Reel
@@ -11,6 +11,7 @@ comment_bp = Blueprint("comments", __name__)
 
 
 @comment_bp.post("/add")
+@limiter.limit("30 per minute")
 @token_required
 def add_comment():
     import bleach
@@ -38,15 +39,18 @@ def add_comment():
         target_type = "post"
         target_id = post.id
     elif reel_id:
-        from models.reel import Reel
         reel = db.session.get(Reel, reel_id)
         if not reel:
             return jsonify({"message": "Reel not found."}), 404
+        if not reel.comments_enabled:
+            return jsonify({"message": "Comments are disabled for this post."}), 403
         comment = Comment(reel_id=reel.id, user_id=g.current_user.id, content=content)
         target_user_id = reel.user_id
         target_type = "reel"
         target_id = reel.id
 
+    from models.social import RestrictedUser
+    restricted = RestrictedUser.query.filter_by(user_id=target_user_id, restricted_user_id=g.current_user.id).first() is not None
     db.session.add(comment)
 
     from routes.notification_routes import create_notification
@@ -60,7 +64,7 @@ def add_comment():
     )
 
     db.session.commit()
-    return jsonify({"message": "Comment added.", "comment": comment.to_dict(g.current_user.id)}), 201
+    return jsonify({"message": "Comment added.", "comment": comment.to_dict(g.current_user.id), "hidden_from_others": restricted}), 201
 
 
 @comment_bp.get("/post/<int:post_id>")
@@ -72,9 +76,16 @@ def get_post_comments(post_id):
     if not post or not post.author.can_view_profile(viewer.id if viewer else None):
         return jsonify({"message": "Post not found."}), 404
     from utils.pagination import cursor_page
+    from models.social import RestrictedUser
+    restricted_ids = db.session.query(RestrictedUser.restricted_user_id).filter(RestrictedUser.user_id == post.user_id)
+    comments_query = Comment.query.options(joinedload(Comment.author)).filter_by(post_id=post_id)
+    if viewer is None:
+        comments_query = comments_query.filter(~Comment.user_id.in_(restricted_ids))
+    elif viewer.id != post.user_id:
+        comments_query = comments_query.filter((Comment.user_id == viewer.id) | (~Comment.user_id.in_(restricted_ids)))
     try:
         comments, next_cursor, limit = cursor_page(
-            Comment.query.options(joinedload(Comment.author)).filter_by(post_id=post_id),
+            comments_query,
             Comment, direction="asc", default_limit=30, max_limit=100,
         )
     except ValueError as exc:
@@ -91,9 +102,16 @@ def get_reel_comments(reel_id):
     if not reel or not reel.author.can_view_profile(viewer.id if viewer else None):
         return jsonify({"message": "Reel not found."}), 404
     from utils.pagination import cursor_page
+    from models.social import RestrictedUser
+    restricted_ids = db.session.query(RestrictedUser.restricted_user_id).filter(RestrictedUser.user_id == reel.user_id)
+    comments_query = Comment.query.options(joinedload(Comment.author)).filter_by(reel_id=reel_id)
+    if viewer is None:
+        comments_query = comments_query.filter(~Comment.user_id.in_(restricted_ids))
+    elif viewer.id != reel.user_id:
+        comments_query = comments_query.filter((Comment.user_id == viewer.id) | (~Comment.user_id.in_(restricted_ids)))
     try:
         comments, next_cursor, limit = cursor_page(
-            Comment.query.options(joinedload(Comment.author)).filter_by(reel_id=reel_id),
+            comments_query,
             Comment, direction="asc", default_limit=30, max_limit=100,
         )
     except ValueError as exc:

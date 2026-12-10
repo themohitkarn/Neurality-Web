@@ -156,24 +156,32 @@ export default function CallInterface() {
       </div>
 
       {/* Main Video Layer */}
-      {callStatus === STATES.ACTIVE && isVideo && (
+      {callStatus === STATES.ACTIVE && (isVideo || isScreenSharing) && (
         <div className="absolute inset-0 z-10">
-          <video 
-            ref={remoteVideoRef} 
-            autoPlay 
-            playsInline 
-            className="w-full h-full object-cover"
-          />
+          {isVideo && (
+            <video 
+              ref={remoteVideoRef} 
+              autoPlay 
+              playsInline 
+              className="w-full h-full object-cover"
+            />
+          )}
           <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/30" />
           
-          {/* PiP Local Video */}
-          {localStream && !isVideoOff && (
+          {/* PiP Local Video / Screen Share */}
+          {localStream && (!isVideoOff || isScreenSharing) && (
             <motion.div 
               drag
               dragConstraints={{ left: 0, right: 0, top: 0, bottom: 0 }}
               className="absolute top-12 right-6 w-32 aspect-[3/4] bg-zinc-900/80 rounded-2xl border border-white/10 overflow-hidden shadow-2xl backdrop-blur-md z-30"
             >
-              <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover scale-x-[-1]" />
+              <video
+                ref={localVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`w-full h-full object-cover ${isScreenSharing ? "" : "scale-x-[-1]"}`}
+              />
             </motion.div>
           )}
         </div>
@@ -222,13 +230,23 @@ export default function CallInterface() {
           {callStatus === STATES.INCOMING ? (
             <div className="flex items-center justify-between w-full px-10">
               <div className="flex flex-col items-center gap-4">
-                <button onClick={rejectCall} className="w-20 h-20 rounded-full bg-red-500 flex items-center justify-center shadow-2xl hover:bg-red-600 transition-all active:scale-95 group">
+                <button
+                  onClick={rejectCall}
+                  aria-label="Decline call"
+                  data-testid="call-decline-btn"
+                  className="w-20 h-20 rounded-full bg-red-500 flex items-center justify-center shadow-2xl hover:bg-red-600 transition-all active:scale-95 group"
+                >
                   <PhoneOff size={32} className="group-hover:scale-110 transition-transform" />
                 </button>
                 <span className="text-[10px] font-bold text-white/30 uppercase tracking-widest">Decline</span>
               </div>
               <div className="flex flex-col items-center gap-4">
-                <button onClick={acceptCall} className="w-20 h-20 rounded-full bg-emerald-500 flex items-center justify-center shadow-2xl hover:bg-emerald-600 transition-all active:scale-95 animate-pulse group">
+                <button
+                  onClick={acceptCall}
+                  aria-label="Accept call"
+                  data-testid="call-accept-btn"
+                  className="w-20 h-20 rounded-full bg-emerald-500 flex items-center justify-center shadow-2xl hover:bg-emerald-600 transition-all active:scale-95 animate-pulse group"
+                >
                   {isVideo ? <Video size={32} /> : <Phone size={32} />}
                 </button>
                 <span className="text-[10px] font-bold text-white/30 uppercase tracking-widest">Accept</span>
@@ -238,27 +256,57 @@ export default function CallInterface() {
             <div className="flex flex-col items-center gap-10 w-full">
               {/* Secondary Actions */}
               <div className="flex items-center gap-6 px-8 py-5 bg-white/5 backdrop-blur-2xl rounded-[40px] border border-white/10">
-                <button onClick={toggleMute} className={`p-4 rounded-full transition-all ${isMuted ? 'bg-white text-black' : 'hover:bg-white/10'}`}>
+                <button
+                  onClick={toggleMute}
+                  aria-label={isMuted ? "Unmute microphone" : "Mute microphone"}
+                  data-testid="call-mute-btn"
+                  className={`p-4 rounded-full transition-all ${isMuted ? 'bg-white text-black' : 'hover:bg-white/10'}`}
+                >
                   {isMuted ? <MicOff size={22} /> : <Mic size={22} />}
                 </button>
                 {isVideo && (
-                  <button onClick={toggleVideo} className={`p-4 rounded-full transition-all ${isVideoOff ? 'bg-white text-black' : 'hover:bg-white/10'}`}>
+                  <button
+                    onClick={toggleVideo}
+                    aria-label={isVideoOff ? "Turn camera on" : "Turn camera off"}
+                    data-testid="call-video-btn"
+                    className={`p-4 rounded-full transition-all ${isVideoOff ? 'bg-white text-black' : 'hover:bg-white/10'}`}
+                  >
                     {isVideoOff ? <VideoOff size={22} /> : <Video size={22} />}
                   </button>
                 )}
-                <button onClick={toggleSpeaker} className={`p-4 rounded-full transition-all ${!speakerEnabled ? 'bg-white text-black' : 'hover:bg-white/10'}`}>
+                <button
+                  onClick={toggleSpeaker}
+                  aria-label={speakerEnabled ? "Mute speaker" : "Enable speaker"}
+                  data-testid="call-speaker-btn"
+                  className={`p-4 rounded-full transition-all ${!speakerEnabled ? 'bg-white text-black' : 'hover:bg-white/10'}`}
+                >
                   <Volume2 size={22} />
                 </button>
-                <button onClick={toggleScreenShare} className={`p-4 rounded-full transition-all ${isScreenSharing ? 'bg-white text-black' : 'hover:bg-white/10'}`}>
+                <button
+                  onClick={toggleScreenShare}
+                  aria-label={isScreenSharing ? "Stop screen share" : "Share screen"}
+                  data-testid="call-screen-share-btn"
+                  className={`p-4 rounded-full transition-all ${isScreenSharing ? 'bg-white text-black' : 'hover:bg-white/10'}`}
+                >
                   <ScreenShare size={22} />
                 </button>
-                <button onClick={() => setIsMinimized(true)} className="p-4 rounded-full hover:bg-white/10">
+                <button
+                  onClick={() => setIsMinimized(true)}
+                  aria-label="Minimize call window"
+                  data-testid="call-minimize-btn"
+                  className="p-4 rounded-full hover:bg-white/10"
+                >
                   <Minimize2 size={22} />
                 </button>
               </div>
 
               {/* End Call */}
-              <button onClick={endCall} className="w-20 h-20 rounded-full bg-red-500 flex items-center justify-center shadow-2xl border-4 border-white/10 hover:bg-red-600 transition-all active:scale-90 group">
+              <button
+                onClick={endCall}
+                aria-label="End call"
+                data-testid="call-end-btn"
+                className="w-20 h-20 rounded-full bg-red-500 flex items-center justify-center shadow-2xl border-4 border-white/10 hover:bg-red-600 transition-all active:scale-90 group"
+              >
                 <PhoneOff size={32} className="group-hover:rotate-[135deg] transition-transform duration-500" />
               </button>
             </div>

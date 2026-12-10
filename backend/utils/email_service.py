@@ -30,6 +30,9 @@ def send_otp_email(to_email, otp, purpose="signup", device_info=None):
     elif purpose == "password_reset":
         purpose_title = "Reset Your Password"
         purpose_desc = "You requested a password reset. Use the code below to proceed."
+    elif purpose == "link_identifier":
+        purpose_title = "Verify Contact Method"
+        purpose_desc = "Use the verification code below to confirm and link this contact method to your Neurality account."
 
     # Device Info Table
     device_details_html = ""

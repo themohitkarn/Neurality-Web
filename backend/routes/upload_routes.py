@@ -1,7 +1,8 @@
 from flask import Blueprint, request, jsonify, g, current_app
-from extensions import db
+from extensions import db, limiter
 from utils.jwt_helper import token_required
 from utils.image_handler import save_uploaded_image, build_media_url
+from utils.media_storage import MediaStorageError
 from models.media_asset import MediaAsset
 
 upload_bp = Blueprint("upload", __name__)
@@ -21,6 +22,7 @@ def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 @upload_bp.route("/api/upload", methods=["POST"])
+@limiter.limit("15 per minute")
 @token_required
 def upload_file():
     file = request.files.get("file")
@@ -39,7 +41,7 @@ def upload_file():
         }), 400
 
     try:
-        path = save_uploaded_image(file, category="posts")
+        path = save_uploaded_image(file, category="uploads", access_mode="authenticated")
         db.session.add(MediaAsset(media_key=path, owner_id=g.current_user.id))
         db.session.commit()
         return jsonify({
@@ -53,6 +55,9 @@ def upload_file():
             "success": False,
             "message": str(exc)
         }), 400
+    except MediaStorageError:
+        db.session.rollback()
+        raise
     except Exception:
         db.session.rollback()
         current_app.logger.error("Media upload failed.")

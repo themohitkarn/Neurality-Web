@@ -47,6 +47,7 @@ model users {
   last_login            DateTime?
   last_ip               String?
   failed_login_attempts Int       @default(0)
+  token_version         Int       @default(1)
   presence_status       String    @default("offline") // online, away, dnd, offline
   custom_status         String?
   status_emoji          String?
@@ -105,6 +106,7 @@ model users {
   linked_accounts           linked_accounts[]
   reelViews                 reel_views[]
   hidden_contents           hidden_contents[]
+  support_tickets           support_tickets[]
 }
 
 model message_requests {
@@ -112,6 +114,7 @@ model message_requests {
   sender_id    Int
   receiver_id  Int
   status       String    @default("pending")
+  first_message String?  @db.VarChar(500)
   created_at   DateTime  @default(now())
   responded_at DateTime?
 
@@ -521,6 +524,7 @@ model messages {
   group_id          Int?
   created_at        DateTime  @default(now())
   expires_at        DateTime?
+  search_vector     Unsupported("tsvector")?
 
   delivery_state String @default("sent")
 
@@ -811,6 +815,7 @@ model device_sessions {
   refresh_token      String?
   last_active        DateTime  @default(now())
   created_at         DateTime  @default(now())
+  expires_at         DateTime?
   revoked_at         DateTime?
 
   user users @relation(fields: [user_id], references: [id], onDelete: Cascade)
@@ -838,6 +843,7 @@ model chat_settings {
   is_muted                  Boolean  @default(false)
   theme_color               String?
   nickname_peer             String?
+  disappearing_timer        Int      @default(0)
   updated_at                DateTime @default(now()) @updatedAt
 
   user         users         @relation("chat_user", fields: [user_id], references: [id], onDelete: Cascade)
@@ -996,6 +1002,55 @@ model pinned_messages {
   pinned_at       DateTime @default(now())
 
   conversation conversations @relation(fields: [conversation_id], references: [id], onDelete: Cascade)
+
+  @@unique([conversation_id, message_id])
+}
+
+model muted_users {
+  id            Int      @id @default(autoincrement())
+  user_id       Int
+  muted_user_id Int
+  created_at    DateTime @default(now())
+
+  @@unique([user_id, muted_user_id])
+  @@index([user_id])
+  @@index([muted_user_id])
+}
+
+model restricted_users {
+  id                 Int      @id @default(autoincrement())
+  user_id            Int
+  restricted_user_id Int
+  created_at         DateTime @default(now())
+
+  @@unique([user_id, restricted_user_id])
+  @@index([user_id])
+  @@index([restricted_user_id])
+}
+
+model support_tickets {
+  id         Int      @id @default(autoincrement())
+  user_id    Int
+  subject    String   @db.VarChar(160)
+  message    String   @db.VarChar(4000)
+  status     String   @default("open") @db.VarChar(20)
+  created_at DateTime @default(now())
+  updated_at DateTime @default(now())
+
+  user users @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  @@index([user_id])
+  @@index([status])
+}
+
+model pinned_reels {
+  id         Int      @id @default(autoincrement())
+  user_id    Int
+  reel_id    Int
+  position   Int      @default(0)
+  created_at DateTime @default(now())
+
+  @@unique([user_id, reel_id])
+  @@index([user_id])
 }
 
 model otp_verifications {

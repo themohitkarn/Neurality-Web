@@ -24,6 +24,8 @@ class Reel(db.Model):
     saves_count = db.Column(db.Integer, default=0)
     duration = db.Column(db.Float, nullable=True, default=15.0)
     tags = db.Column(db.JSON, default=list)
+    is_archived = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    comments_enabled = db.Column(db.Boolean, nullable=False, default=True)
 
     author = db.relationship("User", back_populates="reels")
 
@@ -57,6 +59,7 @@ class Reel(db.Model):
         payload = {
             "id": self.id,
             "caption": self.caption or "",
+            "comments_enabled": bool(self.comments_enabled),
             "video_url": video_url,
             "thumbnail_url": thumbnail_url,
             "width": self.width,
@@ -76,6 +79,10 @@ class Reel(db.Model):
             "author": self.author.to_dict(viewer_id=current_user_id, include_email=False),
         }
         if current_user_id:
+            if current_user_id == self.user_id:
+                from models.social import PinnedReel
+                payload["is_archived"] = bool(self.is_archived)
+                payload["is_pinned"] = PinnedReel.query.filter_by(user_id=current_user_id, reel_id=self.id).first() is not None
             payload["is_liked"] = (
                 self.liked_by.filter(User.id == current_user_id).count() > 0
             )

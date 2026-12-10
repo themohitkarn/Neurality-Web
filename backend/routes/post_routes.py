@@ -1,14 +1,17 @@
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
+from sqlalchemy.orm.exc import StaleDataError
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 
 from extensions import db, limiter
 from ml.recommender import recommend_posts_for_user
 from models.post import Post
 from models.user import User
-from models.social import PostImage, BlockedUser, HiddenContent
+from models.social import PostImage, BlockedUser, HiddenContent, MutedUser
 from utils.image_handler import delete_image, save_uploaded_image
+from utils.media_storage import MediaStorageError
 from utils.jwt_helper import token_required
 
 
@@ -49,26 +52,36 @@ def create_post():
         return jsonify({"message": "At least one media file is required."}), 400
 
     # Save the first image as the primary (backwards compatible)
+    access_mode = "authenticated" if g.current_user.is_private else "upload"
     saved_paths = []
     try:
         for img_file in images:
-            path = save_uploaded_image(img_file, category="posts")
+            path = save_uploaded_image(img_file, category="posts", access_mode=access_mode)
             saved_paths.append(path)
     except ValueError as exc:
         for p in saved_paths:
             delete_image(p)
         return jsonify({"message": str(exc)}), 400
+    except MediaStorageError:
+        for p in saved_paths:
+            delete_image(p)
+        raise
 
     # Save audio if present
     audio_path = None
     audio_file = request.files.get("audio")
     if audio_file and audio_file.filename:
         try:
-            audio_path = save_uploaded_image(audio_file, category="posts")
-        except ValueError as exc:
+            audio_path = save_uploaded_image(audio_file, category="posts", access_mode=access_mode)
+        except ValueError:
+            current_app.logger.warning("Post audio upload rejected due to invalid media.")
             for p in saved_paths:
                 delete_image(p)
-            return jsonify({"message": f"Audio upload error: {exc}"}), 400
+            return jsonify({"message": "Invalid or unsupported audio file."}), 400
+        except MediaStorageError:
+            for p in saved_paths:
+                delete_image(p)
+            raise
 
     try:
         post = Post(
@@ -129,11 +142,12 @@ def get_feed():
     # Filter out blocked/blocking users and hidden posts
     blocked_ids = db.session.query(BlockedUser.blocked_id).filter_by(blocker_id=g.current_user.id)
     blocker_ids = db.session.query(BlockedUser.blocker_id).filter_by(blocked_id=g.current_user.id)
+    muted_ids = db.session.query(MutedUser.muted_user_id).filter_by(user_id=g.current_user.id)
 
     hidden_post_ids = db.session.query(HiddenContent.post_id).filter_by(user_id=g.current_user.id).filter(HiddenContent.post_id.isnot(None))
 
     query = Post.query
-    query = query.filter(~Post.user_id.in_(blocked_ids)).filter(~Post.user_id.in_(blocker_ids))
+    query = query.filter(~Post.user_id.in_(blocked_ids)).filter(~Post.user_id.in_(blocker_ids)).filter(~Post.user_id.in_(muted_ids))
     query = query.filter(~Post.id.in_(hidden_post_ids))
 
     query_filtered = query.filter(or_(Post.user_id == g.current_user.id, Post.user_id.in_(following_ids)))
@@ -199,7 +213,12 @@ def toggle_like(post_id):
             target_id=post.id,
         )
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except (IntegrityError, StaleDataError):
+        db.session.rollback()
+        liked = g.current_user.liked_posts.filter(Post.id == post.id).count() > 0
+        message = "Post liked." if liked else "Post unliked."
 
     return jsonify(
         {
@@ -236,7 +255,12 @@ def toggle_repost_post(post_id):
             target_id=post.id,
         )
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except (IntegrityError, StaleDataError):
+        db.session.rollback()
+        reposted = g.current_user.reposted_posts.filter(Post.id == post.id).count() > 0
+        message = "Post reposted." if reposted else "Post removed from reposts."
 
     return jsonify(
         {
@@ -251,8 +275,16 @@ def toggle_repost_post(post_id):
 @token_required
 def get_recommended_posts():
     limit = min(max(int(request.args.get("limit", 6)), 1), 12)
-    recommended_posts = recommend_posts_for_user(g.current_user, limit=limit)
-    return jsonify({"posts": [post.to_dict(current_user_id=g.current_user.id) for post in recommended_posts]})
+    excluded_ids = {
+        uid for (uid,) in db.session.query(MutedUser.muted_user_id).filter_by(user_id=g.current_user.id).all()
+    } | {
+        uid for (uid,) in db.session.query(BlockedUser.blocked_id).filter_by(blocker_id=g.current_user.id).all()
+    } | {
+        uid for (uid,) in db.session.query(BlockedUser.blocker_id).filter_by(blocked_id=g.current_user.id).all()
+    }
+    recommended_posts = recommend_posts_for_user(g.current_user, limit=limit * 3)
+    filtered = [post for post in recommended_posts if post.user_id not in excluded_ids][:limit]
+    return jsonify({"posts": [post.to_dict(current_user_id=g.current_user.id) for post in filtered]})
 
 
 @post_bp.delete("/<int:post_id>")
@@ -280,9 +312,10 @@ def delete_post(post_id):
         db.session.delete(post)
         db.session.commit()
         return jsonify({"message": "Post deleted successfully."}), 200
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        return jsonify({"message": f"Delete failed: {str(e)}"}), 500
+        current_app.logger.exception("Post deletion failed.")
+        return jsonify({"message": "Unable to delete post."}), 500
 
 
 @post_bp.post("/save/<int:post_id>")
@@ -295,12 +328,20 @@ def toggle_save_post(post_id):
 
     existing = SavedPost.query.filter_by(user_id=g.current_user.id, post_id=post_id).first()
     if existing:
-        db.session.delete(existing)
-        db.session.commit()
+        SavedPost.query.filter_by(user_id=g.current_user.id, post_id=post_id).delete()
+        try:
+            db.session.commit()
+        except (IntegrityError, StaleDataError):
+            db.session.rollback()
         return jsonify({"message": "Post unsaved.", "saved": False})
     else:
         saved = SavedPost(user_id=g.current_user.id, post_id=post_id)
         db.session.add(saved)
-        db.session.commit()
-        return jsonify({"message": "Post saved.", "saved": True})
+        try:
+            db.session.commit()
+            return jsonify({"message": "Post saved.", "saved": True})
+        except (IntegrityError, StaleDataError):
+            db.session.rollback()
+            is_saved = SavedPost.query.filter_by(user_id=g.current_user.id, post_id=post_id).first() is not None
+            return jsonify({"message": "Post saved." if is_saved else "Post unsaved.", "saved": is_saved})
 

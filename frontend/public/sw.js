@@ -1,4 +1,4 @@
-const CACHE_VERSION = "v4-private-media";
+const CACHE_VERSION = "v5-local-fonts";
 const STATIC_CACHE = `neurality-static-${CACHE_VERSION}`;
 const RUNTIME_CACHE = `neurality-runtime-${CACHE_VERSION}`;
 const MEDIA_CACHE = `neurality-media-${CACHE_VERSION}`;
@@ -84,7 +84,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((cacheNames) =>
       Promise.all(
         cacheNames.map((cacheName) => {
-          if (!currentCaches.has(cacheName)) {
+          if (cacheName.startsWith("neurality-") && !currentCaches.has(cacheName)) {
             return caches.delete(cacheName);
           }
           return undefined;
@@ -101,6 +101,8 @@ self.addEventListener("fetch", (event) => {
   }
 
   const { request } = event;
+  // Cross-origin requests are left to the browser and are never intercepted or cached.
+  if (new URL(request.url).origin !== self.location.origin) return;
 
   if (request.mode === "navigate") {
     event.respondWith(networkFirst(event, RUNTIME_CACHE));

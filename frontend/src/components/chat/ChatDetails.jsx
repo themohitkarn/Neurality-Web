@@ -7,17 +7,36 @@ import {
   CheckCircle2, Plus, Info, Sparkles, ShieldCheck, Heart
 } from "lucide-react";
 import Avatar from "../Avatar";
-import { chatApi, shareApi, getErrorMessage } from "../../services/api";
+import { chatApi, shareApi, socialApi, getErrorMessage } from "../../services/api";
 import { useSocket } from "../../context/SocketContext";
-import { useTheme } from "../../context/ThemeContext";
+import { useTheme, PREMIUM_THEMES } from "../../context/ThemeContext";
+
+function renderSafeSearchSnippet(snippet, fallbackText) {
+  const raw = typeof snippet === "string" && snippet.trim() ? snippet : String(fallbackText || "");
+  const parts = raw.split(/(<b>.*?<\/b>)/gi);
+  return parts.map((part, idx) => {
+    if (part.toLowerCase().startsWith("<b>") && part.toLowerCase().endsWith("</b>")) {
+      return (
+        <mark key={idx} className="rounded bg-accent/30 px-1 text-white">
+          {part.slice(3, -4)}
+        </mark>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
 
 export default function ChatDetails({ 
   contact, 
   settings, 
   onClose, 
+  onCall,
   onUpdateSettings,
   onClearChat,
-  onBlock
+  onBlock,
+  onRestrict,
+  onReport,
+  onJumpToMessage
 }) {
   const { socket } = useSocket();
   const { injectChatTheme } = useTheme();
@@ -31,10 +50,12 @@ export default function ChatDetails({
   const [vanishTimer, setVanishTimer] = useState(settings.disappearing_timer || 0);
   const [nicknameInput, setNicknameInput] = useState("");
   const [loadingAction, setLoadingAction] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
+  const [restrictBusy, setRestrictBusy] = useState(false);
   const [successMsg, setSuccessMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
 
-  // Group creation states
+  // Group creation & search states
   const [groupName, setGroupName] = useState("");
   const [groupDesc, setGroupDesc] = useState("");
   const [groupPic, setGroupPic] = useState(null);
@@ -42,6 +63,13 @@ export default function ChatDetails({
   const [followingUsers, setFollowingUsers] = useState([]);
   const [selectedUsers, setSelectedUsers] = useState([]);
   const [searchQuery, setSearchQuery] = useState("");
+  const [sharedMediaQuery, setSharedMediaQuery] = useState("");
+  const [msgSearchQuery, setMsgSearchQuery] = useState("");
+  const [msgSearchResults, setMsgSearchResults] = useState([]);
+  const [msgSearchCursor, setMsgSearchCursor] = useState(null);
+  const [msgSearchHasMore, setMsgSearchHasMore] = useState(false);
+  const [msgSearchLoading, setMsgSearchLoading] = useState(false);
+  const [msgSearchError, setMsgSearchError] = useState("");
   const [loadingFollows, setLoadingFollows] = useState(false);
 
   // Load shared media
@@ -66,7 +94,7 @@ export default function ChatDetails({
         setLoadingFollows(true);
         try {
           const res = await shareApi.following();
-          setFollowingUsers(res.data.following || []);
+          setFollowingUsers(res.data.users || []);
         } catch (err) {
           console.error("Failed to load following list for group creator:", err);
         } finally {
@@ -129,9 +157,106 @@ export default function ChatDetails({
   };
 
   const showFeedback = (msg) => {
+    setErrorMsg("");
     setSuccessMsg(msg);
     setTimeout(() => setSuccessMsg(""), 2000);
   };
+
+  const handleToggleMute = () => {
+    if (!socket?.connected) {
+      setErrorMsg("Reconnect to update notification settings.");
+      return;
+    }
+    const isMuted = !Boolean(settings.is_muted);
+    socket.emit("settings:update", {
+      conversationId: contact.conversationId,
+      key: "is_muted",
+      value: isMuted,
+    });
+    onUpdateSettings("is_muted", isMuted);
+    showFeedback(isMuted ? "Conversation muted." : "Conversation unmuted.");
+  };
+
+  const handleRestrictClick = async () => {
+    if (restrictBusy || contact.is_group || !contact.id) return;
+    setRestrictBusy(true);
+    setErrorMsg("");
+    try {
+      await socialApi.restrict(contact.id);
+      if (onRestrict) {
+        await onRestrict();
+      } else if (socket?.connected) {
+        socket.emit("user:restrict", { targetId: Number(contact.id) });
+      }
+      showFeedback(`@${contact.username} restricted. Future DMs route to message requests.`);
+    } catch (err) {
+      setErrorMsg(getErrorMessage(err));
+    } finally {
+      setRestrictBusy(false);
+    }
+  };
+
+  const handleClearHistoryClick = async () => {
+    if (clearBusy || !contact.conversationId) return;
+    if (!window.confirm("Clear this conversation history for your account only?")) return;
+    setClearBusy(true);
+    setErrorMsg("");
+    try {
+      await chatApi.clearHistory(contact.conversationId);
+      onClearChat?.(contact.conversationId);
+      showFeedback("Conversation history cleared for your account.");
+    } catch (err) {
+      setErrorMsg(getErrorMessage(err));
+    } finally {
+      setClearBusy(false);
+    }
+  };
+
+  const runMessageSearch = async (queryText, cursor = null) => {
+    const trimmed = queryText.trim();
+    if (trimmed.length < 2 || !contact.conversationId) {
+      if (!cursor) {
+        setMsgSearchResults([]);
+        setMsgSearchCursor(null);
+        setMsgSearchHasMore(false);
+        setMsgSearchError("");
+      }
+      return;
+    }
+    setMsgSearchLoading(true);
+    setMsgSearchError("");
+    try {
+      const { data } = await chatApi.searchMessages(contact.conversationId, trimmed, cursor, 20);
+      const rows = data?.messages || [];
+      setMsgSearchResults((prev) => (cursor ? [...prev, ...rows] : rows));
+      setMsgSearchCursor(data?.next_cursor || null);
+      setMsgSearchHasMore(Boolean(data?.has_next));
+    } catch (err) {
+      setMsgSearchError(getErrorMessage(err));
+    } finally {
+      setMsgSearchLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeSubpage !== "search") return undefined;
+    if (msgSearchQuery.trim().length < 2) {
+      setMsgSearchResults([]);
+      setMsgSearchCursor(null);
+      setMsgSearchHasMore(false);
+      setMsgSearchError("");
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      runMessageSearch(msgSearchQuery, null);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [activeSubpage, msgSearchQuery, contact.conversationId]);
+
+  const filteredSharedMedia = sharedMedia.filter((item) =>
+    [item.type, item.media_type, item.sender?.username, item.filename]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(sharedMediaQuery.trim().toLowerCase())));
 
   // Group Create Flow
   const handleGroupPicChange = (e) => {
@@ -161,9 +286,10 @@ export default function ChatDetails({
       const payload = new FormData();
       payload.append("name", groupName.trim());
       payload.append("description", groupDesc.trim());
-      payload.append("members", selectedUsers.join(","));
+      const memberIds = selectedUsers.filter((id) => id !== null && id !== undefined && String(id).trim() !== "");
+      if (memberIds.length) payload.append("members", memberIds.join(","));
       if (groupPic) {
-        payload.append("avatar", groupPic);
+        payload.append("group_pic", groupPic);
       }
 
       await chatApi.createGroup(payload);
@@ -227,12 +353,12 @@ export default function ChatDetails({
           {/* Action Buttons */}
           <div className="grid grid-cols-4 gap-3">
             {[
-              { icon: <Search size={20} />, label: "Search" },
-              { icon: <Phone size={20} />, label: "Audio" },
-              { icon: <Video size={20} />, label: "Video" },
-              { icon: <BellOff size={20} />, label: "Mute" },
+              { icon: <Search size={20} />, label: "Search", onClick: () => setActiveSubpage("search") },
+              { icon: <Phone size={20} />, label: "Audio", onClick: () => onCall?.("audio") },
+              { icon: <Video size={20} />, label: "Video", onClick: () => onCall?.("video") },
+              { icon: <BellOff size={20} />, label: settings.is_muted ? "Unmute" : "Mute", onClick: handleToggleMute },
             ].map((action, i) => (
-              <button key={i} className="flex flex-col items-center gap-2 group">
+              <button type="button" key={i} onClick={action.onClick} className="flex flex-col items-center gap-2 group">
                 <div className="w-full aspect-square rounded-2xl bg-white/5 flex items-center justify-center text-white/40 group-hover:bg-white/10 group-hover:text-white transition-all active:scale-90">
                   {action.icon}
                 </div>
@@ -248,7 +374,7 @@ export default function ChatDetails({
                   <Image size={16} />
                   <span className="text-[11px] font-black uppercase tracking-widest">Shared Signals</span>
                </div>
-               <button className="text-[10px] font-black text-accent uppercase tracking-widest">See All</button>
+               <button type="button" onClick={() => setActiveSubpage("media")} className="text-[10px] font-black text-accent uppercase tracking-widest">See All</button>
             </div>
             {sharedMedia.length === 0 ? (
               <div className="grid grid-cols-3 gap-2">
@@ -299,13 +425,32 @@ export default function ChatDetails({
           {/* Privacy Actions */}
           <div className="space-y-1 bg-white/[0.02] border border-white/5 rounded-[32px] p-2">
             {[
-              { id: "restrict", label: "Restrict", icon: <ShieldAlert size={18} />, desc: "Move chat to requests", action: () => alert("User restricted. Signals sent will go to requests folder.") },
-              { id: "block", label: "Block Profile", icon: <UserMinus size={18} />, desc: "Prevent all direct mutes", action: onBlock, variant: "danger" },
-            ].map((action, i) => (
+              ...(!contact.is_group ? [
+                {
+                  id: "restrict",
+                  label: restrictBusy ? "Restricting..." : "Restrict",
+                  icon: <ShieldAlert size={18} />,
+                  desc: "Move new DMs to message requests",
+                  action: handleRestrictClick,
+                  disabled: restrictBusy,
+                },
+                {
+                  id: "report",
+                  label: "Report Profile",
+                  icon: <Info size={18} />,
+                  desc: "Flag spam, harassment, or abuse",
+                  action: () => onReport?.(),
+                  variant: "danger",
+                },
+              ] : []),
+              { id: "block", label: "Block Profile", icon: <UserMinus size={18} />, desc: "Prevent all direct signals", action: onBlock, variant: "danger" },
+            ].map((action) => (
               <button 
-                key={i} 
+                key={action.id}
+                type="button"
+                disabled={action.disabled}
                 onClick={action.action}
-                className={`w-full flex items-center justify-between p-4 rounded-3xl hover:bg-white/5 transition-all active:scale-[0.98] ${action.variant === 'danger' ? 'text-rose-500' : 'text-white/90'}`}
+                className={`w-full flex items-center justify-between p-4 rounded-3xl hover:bg-white/5 transition-all active:scale-[0.98] disabled:opacity-50 ${action.variant === 'danger' ? 'text-rose-500' : 'text-white/90'}`}
               >
                 <div className="flex items-center gap-4">
                   <div className={`w-10 h-10 rounded-2xl bg-white/5 flex items-center justify-center ${action.variant === 'danger' ? 'text-rose-500' : 'text-white/40'}`}>
@@ -321,10 +466,28 @@ export default function ChatDetails({
             ))}
           </div>
 
+          {errorMsg && !activeSubpage && (
+            <div className="flex items-center gap-2 rounded-2xl bg-rose-500/10 px-4 py-3 text-xs text-rose-500 border border-rose-500/20">
+              <Info size={16} />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+          {successMsg && !activeSubpage && (
+            <div className="flex items-center gap-2 rounded-2xl bg-emerald-500/10 px-4 py-3 text-xs text-emerald-500 border border-emerald-500/20">
+              <CheckCircle2 size={16} />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
           {/* Final Action */}
           <div className="pt-4 border-t border-white/5 px-2 flex flex-col gap-2">
-             <button onClick={onClearChat} className="w-full py-4 text-center text-[11px] font-black uppercase tracking-[0.2em] text-rose-500/60 hover:text-rose-500 transition-colors">
-                Clear Neural History
+             <button
+               type="button"
+               disabled={clearBusy}
+               onClick={handleClearHistoryClick}
+               className="w-full py-4 text-center text-[11px] font-black uppercase tracking-[0.2em] text-rose-500/70 hover:text-rose-500 transition-colors disabled:opacity-40"
+             >
+                {clearBusy ? "Clearing History..." : "Clear Neural History"}
              </button>
           </div>
         </div>
@@ -343,6 +506,8 @@ export default function ChatDetails({
             {/* Subpage Header */}
             <header className="h-[72px] flex-shrink-0 px-4 border-b border-white/5 flex items-center gap-3 bg-bg-amoled/80 backdrop-blur-xl">
               <button 
+                type="button"
+                aria-label="Back from subpage"
                 onClick={() => { setActiveSubpage(null); setErrorMsg(""); }} 
                 className="p-2.5 bg-white/5 hover:bg-white/10 rounded-full text-white/70 transition-all"
               >
@@ -353,6 +518,8 @@ export default function ChatDetails({
                 {activeSubpage === "disappearing" && "Vanish Mode Timer"}
                 {activeSubpage === "nicknames" && "Edit Nicknames"}
                 {activeSubpage === "group" && "Create Group Chat"}
+                {activeSubpage === "search" && "Search Messages"}
+                {activeSubpage === "media" && "Shared Signals"}
               </h2>
             </header>
 
@@ -372,6 +539,104 @@ export default function ChatDetails({
 
             {/* Subpage Content Router */}
             <div className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6">
+              {activeSubpage === "search" && (
+                <div className="space-y-4">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      runMessageSearch(msgSearchQuery, null);
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      value={msgSearchQuery}
+                      onChange={(event) => setMsgSearchQuery(event.target.value)}
+                      placeholder="Search messages (min 2 chars)"
+                      aria-label="Search messages in conversation"
+                      className="flex-1 rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white outline-none focus:border-accent"
+                    />
+                    <button
+                      type="submit"
+                      disabled={msgSearchLoading || msgSearchQuery.trim().length < 2}
+                      className="rounded-xl bg-accent px-4 py-3 text-xs font-bold text-white disabled:opacity-40"
+                    >
+                      Search
+                    </button>
+                  </form>
+                  {msgSearchError && (
+                    <p className="rounded-xl border border-rose-500/20 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+                      {msgSearchError}
+                    </p>
+                  )}
+                  {msgSearchLoading && msgSearchResults.length === 0 ? (
+                    <p className="text-sm text-white/50">Searching conversation…</p>
+                  ) : msgSearchQuery.trim().length < 2 ? (
+                    <p className="text-sm text-white/40">Enter at least 2 characters to search messages.</p>
+                  ) : msgSearchResults.length === 0 ? (
+                    <p className="text-sm text-white/50">No matching messages found.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {msgSearchResults.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            onJumpToMessage?.(item.id);
+                            onClose();
+                          }}
+                          className="w-full rounded-2xl border border-white/10 bg-white/[0.03] p-3 text-left transition hover:bg-white/10"
+                        >
+                          <p className="text-xs text-white/90 break-words">
+                            {renderSafeSearchSnippet(item.snippet, item.content)}
+                          </p>
+                          <p className="mt-1 text-[10px] text-white/40">
+                            {item.created_at ? new Date(item.created_at).toLocaleString() : ""}
+                          </p>
+                        </button>
+                      ))}
+                      {msgSearchHasMore && (
+                        <button
+                          type="button"
+                          disabled={msgSearchLoading}
+                          onClick={() => runMessageSearch(msgSearchQuery, msgSearchCursor)}
+                          className="w-full rounded-xl border border-white/10 bg-white/5 py-2.5 text-xs font-bold text-white hover:bg-white/10 disabled:opacity-40"
+                        >
+                          {msgSearchLoading ? "Loading…" : "Load more results"}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {activeSubpage === "media" && (
+                <div className="space-y-4">
+                  <input
+                    value={sharedMediaQuery}
+                    onChange={(event) => setSharedMediaQuery(event.target.value)}
+                    placeholder="Filter shared media"
+                    aria-label="Filter shared media"
+                    className="w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3 text-sm text-white outline-none focus:border-accent"
+                  />
+                  {loadingMedia ? (
+                    <p className="text-sm text-white/50">Loading shared media…</p>
+                  ) : filteredSharedMedia.length ? (
+                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                      {filteredSharedMedia.map((item, index) => (
+                        <div key={item.id || item.url || index} className="aspect-square overflow-hidden rounded-2xl bg-white/5">
+                          {item.media_type === "video" || item.type === "video" ? (
+                            <video src={item.url} className="h-full w-full object-cover" controls playsInline preload="metadata" />
+                          ) : (
+                            <img src={item.url} alt="Shared conversation media" className="h-full w-full object-cover" />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-white/50">No shared media found.</p>
+                  )}
+                </div>
+              )}
               
               {/* 2A. Theme Selection Subpage */}
               {activeSubpage === "theme" && (
@@ -380,19 +645,12 @@ export default function ChatDetails({
                     Personalize conversation bubbles with modern high-contrast color palettes. This will immediately update for all participants.
                   </p>
                   <div className="grid grid-cols-2 gap-3 pt-2">
-                    {[
-                      { id: "default", label: "Classic Indigo", color: "bg-indigo-500" },
-                      { id: "matcha", label: "Matcha Green", color: "bg-emerald-500" },
-                      { id: "lavender", label: "Lavender Purple", color: "bg-purple-500" },
-                      { id: "cyber", label: "Cyber Pink", color: "bg-pink-500" },
-                      { id: "sunset", label: "Sunset Orange", color: "bg-orange-500" },
-                      { id: "ocean", label: "Deep Ocean", color: "bg-blue-600" },
-                      { id: "bubblegum", label: "Bubblegum Pink", color: "bg-rose-400" },
-                    ].map(t => {
+                    {Object.values(PREMIUM_THEMES).map((t) => {
                       const active = activeTheme === t.id;
                       return (
                         <button
                           key={t.id}
+                          type="button"
                           onClick={() => handleSelectTheme(t.id)}
                           className={`p-4 rounded-3xl border flex items-center gap-3 text-left transition-all ${
                             active 
@@ -400,10 +658,10 @@ export default function ChatDetails({
                               : "border-white/5 bg-white/[0.02] hover:bg-white/5"
                           }`}
                         >
-                          <div className={`w-6 h-6 rounded-full ${t.color} flex items-center justify-center shrink-0`}>
+                          <div className={`w-6 h-6 rounded-full ${t.color || "bg-indigo-500"} flex items-center justify-center shrink-0`}>
                             {active && <CheckCircle2 size={12} className="text-white fill-emerald-500" />}
                           </div>
-                          <span className="text-xs font-bold text-white/90">{t.label}</span>
+                          <span className="text-xs font-bold text-white/90">{t.name}</span>
                         </button>
                       );
                     })}
@@ -420,7 +678,6 @@ export default function ChatDetails({
                   <div className="space-y-2 pt-2 bg-white/[0.02] border border-white/5 rounded-[32px] p-2">
                     {[
                       { seconds: 0, label: "Off (Infinite Persistence)" },
-                      { seconds: -1, label: "Vanish Mode (Once Seen)" },
                       { seconds: 60, label: "1 Minute" },
                       { seconds: 3600, label: "1 Hour" },
                       { seconds: 86400, label: "24 Hours (1 Day)" },

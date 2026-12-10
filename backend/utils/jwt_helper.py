@@ -6,13 +6,24 @@ from flask import current_app, g, jsonify, request
 
 
 import hashlib
+import hmac
+import os
 import secrets
 import uuid
 
 def hash_token(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
-def generate_access_token(user_id, session_id=None, token_version=1):
+def generate_access_token(user_id, session_id=None, token_version=None):
+    if token_version is None:
+        try:
+            from extensions import db
+            from models.user import User
+            user = db.session.get(User, user_id)
+            token_version = getattr(user, "token_version", 1) if user else 1
+        except Exception:
+            token_version = 1
+
     now = datetime.now(timezone.utc)
     payload = {
         "iss": "neurality",
@@ -94,9 +105,13 @@ def rotate_refresh_token(old_token):
     session.expires_at = now + timedelta(days=30)
     db.session.commit()
 
-    # 5. Fetch user to check token_version
+    # 5. Fetch user to check ban status & token_version
     user = db.session.get(User, session.user_id)
-    token_ver = getattr(user, "token_version", 1) if user else 1
+    if not user or getattr(user, "account_type", None) == "banned":
+        db.session.delete(session)
+        db.session.commit()
+        return None, None
+    token_ver = getattr(user, "token_version", 1)
 
     new_access_token = generate_access_token(session.user_id, session_id=session.id, token_version=token_ver)
     return new_access_token, new_token
@@ -199,7 +214,7 @@ def get_current_user_optional():
             return None
 
     user = db.session.get(User, user_id)
-    if not user:
+    if not user or getattr(user, "account_type", None) == "banned":
         return None
 
     # Verify token_version
@@ -243,6 +258,9 @@ def token_required(view_func):
         if not user:
             return jsonify({"message": "User not found."}), 404
 
+        if getattr(user, "account_type", None) == "banned":
+            return jsonify({"message": "This account has been suspended."}), 403
+
         # Validate token_version for global instant revocation (e.g. password change / security reset)
         token_ver = payload.get("ver")
         if token_ver is not None and token_ver != getattr(user, "token_version", 1):
@@ -250,6 +268,26 @@ def token_required(view_func):
 
         g.current_user = user
         g.current_session_id = session_id
+        return view_func(*args, **kwargs)
+
+    return wrapper
+
+
+def internal_api_required(view_func):
+    """Require a shared X-Internal-Secret header verified in constant time."""
+    @wraps(view_func)
+    def wrapper(*args, **kwargs):
+        if request.method == "OPTIONS":
+            return view_func(*args, **kwargs)
+
+        expected_secret = current_app.config.get("INTERNAL_API_SECRET") or os.getenv("INTERNAL_API_SECRET") or ""
+        if not expected_secret:
+            return jsonify({"message": "Internal endpoint is not configured."}), 503
+
+        provided_secret = request.headers.get("X-Internal-Secret") or ""
+        if not provided_secret or not hmac.compare_digest(provided_secret.encode("utf-8"), expected_secret.encode("utf-8")):
+            return jsonify({"message": "Unauthorized internal request."}), 401
+
         return view_func(*args, **kwargs)
 
     return wrapper

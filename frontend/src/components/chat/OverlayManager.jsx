@@ -2,7 +2,7 @@ import React from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
   Reply, Forward, Pin, StickyNote, Trash2, Plus, 
-  Settings, Users, X 
+  Edit3, Settings, Users, X 
 } from "lucide-react";
 import GroupCreator from "../GroupCreator";
 
@@ -29,9 +29,12 @@ export default function OverlayManager({
 
   const actions = [
     { label: "Reply", icon: <Reply size={18} />, onClick: () => { onAction('reply', reactingTo); setReactingTo(null); } },
-    { label: "Forward", icon: <Forward size={18} />, onClick: () => onAction('forward', reactingTo) },
-    { label: "Pin", icon: <Pin size={18} />, onClick: () => {} },
-    { label: "Add sticker", icon: <StickyNote size={18} />, onClick: () => {} },
+    ...(isMine && reactingTo?.type === "text" && !reactingTo?.is_optimistic && !reactingTo?.is_deleted ? [
+      { label: "Edit", icon: <Edit3 size={18} />, onClick: () => { onAction('edit', reactingTo); setReactingTo(null); } }
+    ] : []),
+    { label: "Forward", icon: <Forward size={18} />, onClick: () => { onAction('forward', reactingTo); setReactingTo(null); } },
+    { label: reactingTo?.is_pinned ? "Unpin" : "Pin", icon: <Pin size={18} />, onClick: () => { onAction('pin', reactingTo); setReactingTo(null); } },
+    { label: "Add sticker", icon: <StickyNote size={18} />, onClick: () => { onAction("sticker", reactingTo); setReactingTo(null); } },
     { label: "Copy", icon: <Plus size={18} />, onClick: () => { navigator.clipboard.writeText(reactingTo.content); setReactingTo(null); } },
     ...(isMine ? [
       { label: "Unsend", icon: <Trash2 size={18} />, onClick: () => { onAction('unsend', reactingTo); setReactingTo(null); }, danger: true }
@@ -42,7 +45,7 @@ export default function OverlayManager({
   return (
     <>
       {/* 2. Group Creator Overlay */}
-      <AnimatePresence>{isGroupCreatorOpen && <GroupCreator onClose={onCloseGroupCreator} onCreated={onGroupCreated} />}</AnimatePresence>
+      <AnimatePresence>{isGroupCreatorOpen && <GroupCreator isOpen={isGroupCreatorOpen} onClose={onCloseGroupCreator} onCreated={onGroupCreated} />}</AnimatePresence>
 
       {/* 3. PREMIUM REACTION & ACTION MENU (Instagram Style) */}
       <AnimatePresence>
@@ -62,7 +65,12 @@ export default function OverlayManager({
                 {quickEmojis.map(emoji => (
                   <button key={emoji} onClick={() => onReaction(emoji)} className="text-2xl hover:scale-125 active:scale-90 transition-all">{emoji}</button>
                 ))}
-                <button className="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-white/40 hover:text-white transition-all">
+                <button
+                  type="button"
+                  aria-label="More stickers"
+                  onClick={() => { onAction("sticker", reactingTo); setReactingTo(null); }}
+                  className="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-white/40 hover:text-white transition-all"
+                >
                   <Plus size={18} />
                 </button>
               </motion.div>

@@ -1,14 +1,17 @@
 import axios from "axios";
-import commService from "./communication";
+import commService from "./communication.js";
 
 
 export const TOKEN_STORAGE_KEY = "neurality_token";
 
 const getEnvVariable = (key, localDefault) => {
-  const envVal = import.meta.env[key];
+  const envVal = import.meta?.env?.[key];
   if (envVal) return envVal;
   
-  const isLocal = window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1";
+  const isLocal =
+    typeof window === "undefined" ||
+    window.location.hostname === "localhost" ||
+    window.location.hostname === "127.0.0.1";
   if (isLocal) return localDefault;
   throw new Error(`Missing required frontend environment variable: ${key}`);
 };
@@ -25,7 +28,7 @@ const getBaseUrl = () => {
     return `${url.protocol}//${url.hostname}`;
   } catch (e) {
     console.error("Invalid VITE_API_URL format:", API_BASE_URL);
-    return window.location.origin;
+    return typeof window !== "undefined" ? window.location.origin : "http://localhost:5000";
   }
 };
 
@@ -34,7 +37,7 @@ export const REALTIME_BASE_URL = getEnvVariable(
   "VITE_REALTIME_URL",
   "http://localhost:5001"
 );
-export const REALTIME_API_URL = import.meta.env.VITE_REALTIME_API_URL || `${REALTIME_BASE_URL}/api`;
+export const REALTIME_API_URL = import.meta?.env?.VITE_REALTIME_API_URL || `${REALTIME_BASE_URL}/api`;
 
 
 const api = axios.create({
@@ -84,11 +87,18 @@ const setupResponseInterceptor = (instance) => {
       if (error.response?.status === 401 && !originalRequest._retry) {
         // Skip retry if it was a refresh or credentials request to prevent infinite loops
         const url = originalRequest.url || "";
+        const errMsg = String(error.response?.data?.message || "");
+        const isAppCredentialCheck =
+          url.includes("/app-lock/") ||
+          url.includes("/auth/change-password") ||
+          url.includes("/auth/delete-account");
+        const isTokenAuthError = /(token|session|expired|logged in|banned|suspended)/i.test(errMsg);
         if (
           url.includes("/auth/refresh") ||
           url.includes("/auth/login") ||
           url.includes("/auth/signup") ||
-          url.includes("/auth/check-identity")
+          url.includes("/auth/check-identity") ||
+          (isAppCredentialCheck && !isTokenAuthError)
         ) {
           return Promise.reject(error);
         }
@@ -238,8 +248,11 @@ export const authApi = {
   deleteAccount: (payload) => api.post("/auth/delete-account", payload),
   getSessions: () => api.get("/auth/sessions"),
   logoutOthers: () => api.post("/auth/sessions/logout-others"),
+  logout: () => api.post("/auth/logout"),
   deleteSession: (sessionId) => api.delete(`/auth/sessions/${sessionId}`),
   linkIdentifier: (payload) => api.post("/auth/link-identifier", payload),
+  sendLinkIdentifierOtp: (payload) => api.post("/auth/link-identifier/otp/send", payload),
+  verifyLinkIdentifierOtp: (payload) => api.post("/auth/link-identifier/otp/verify", payload),
   unlinkIdentifier: (payload) => api.post("/auth/unlink-identifier", payload),
   resetPassword: (payload) => api.post("/auth/reset-password", payload),
 };
@@ -297,6 +310,9 @@ export const reelApi = {
   toggleLike: (reelId) => api.post(`/reels/like/${reelId}`),
   toggleRepost: (reelId) => api.post(`/reels/repost/${reelId}`),
   toggleSave: (reelId) => api.post(`/reels/save/${reelId}`),
+  update: (reelId, payload) => api.patch(`/reels/${reelId}`, payload),
+  togglePin: (reelId) => api.post(`/reels/${reelId}/pin`),
+  insights: (reelId) => api.get(`/reels/${reelId}/insights`),
 };
 
 export const commentApi = {
@@ -326,6 +342,13 @@ export const chatApi = {
     headers: { "Content-Type": "multipart/form-data" }
   }),
   getSharedMedia: (conversationId) => realtimeApi.get(`/conversations/${conversationId}/media`),
+  clearHistory: (conversationId) => realtimeApi.post(`/conversations/${conversationId}/clear-history`),
+  searchMessages: (conversationId, q, cursor = null, limit = 20) =>
+    realtimeApi.get(
+      `/conversations/${conversationId}/search?q=${encodeURIComponent(q)}&limit=${limit}${
+        cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""
+      }`
+    ),
 };
 
 export const shareApi = {
@@ -390,8 +413,19 @@ export const socialApi = {
   togglePin: (postId) => api.post(`/social/posts/${postId}/pin`),
   toggleBlock: (userId) => api.post(`/social/users/${userId}/block`),
   listBlocked: () => api.get("/social/blocked"),
+  listMuted: () => api.get("/social/muted"),
+  mute: (userId) => api.post(`/social/users/${userId}/mute`),
+  unmute: (userId) => api.delete(`/social/users/${userId}/mute`),
+  listRestricted: () => api.get("/social/restricted"),
+  restrict: (userId) => api.post(`/social/users/${userId}/restrict`),
+  unrestrict: (userId) => api.delete(`/social/users/${userId}/restrict`),
   report: (payload) => api.post("/social/report", payload),
   hideContent: (payload) => api.post("/social/hide", payload),
+};
+
+export const supportApi = {
+  createTicket: (payload) => api.post("/support/tickets", payload),
+  listTickets: () => api.get("/support/tickets"),
 };
 
 export const highlightApi = {
@@ -421,6 +455,34 @@ export const adminApi = {
     api.post(`/admin/reports/${reportId}/resolve`, { action }),
   deletePost: (postId) => api.delete(`/admin/posts/${postId}`),
   deleteReel: (reelId) => api.delete(`/admin/reels/${reelId}`),
+};
+
+// ── App Lock & WebAuthn Passkeys API ──
+export const appLockApi = {
+  getStatus: () => api.get("/app-lock/status"),
+  setPin: (pin, enableLock = true) =>
+    api.post("/app-lock/pin/set", { pin, enable_lock: enableLock }),
+  changePin: (password, newPin) =>
+    api.post("/app-lock/pin/change", { password, new_pin: newPin }),
+  removePin: (password) =>
+    api.post("/app-lock/pin/remove", { password }),
+  verifyPin: (pin) =>
+    api.post("/app-lock/pin/verify", { pin }),
+  getRegistrationOptions: () => api.post("/app-lock/webauthn/register/options"),
+  verifyRegistration: (challengeId, credential, deviceName, enableLock = true) =>
+    api.post("/app-lock/webauthn/register/verify", {
+      challenge_id: challengeId,
+      credential,
+      device_name: deviceName,
+      enable_lock: enableLock,
+    }),
+  getAuthenticationOptions: () => api.post("/app-lock/webauthn/authenticate/options"),
+  verifyAuthentication: (challengeId, credential) =>
+    api.post("/app-lock/webauthn/authenticate/verify", {
+      challenge_id: challengeId,
+      credential,
+    }),
+  deletePasskey: (credId) => api.delete(`/app-lock/webauthn/credentials/${credId}`),
 };
 
 export default api;

@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, LockKeyhole, MapPin, PencilLine, Sparkles, BadgeCheck, Briefcase, MoreVertical, MessageCircle, Film, Grid3x3, Clapperboard, Bookmark, Settings2, Phone, Video, Heart, Menu, X, LogOut, Eye, Ban, AlertTriangle } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ArrowLeft, LockKeyhole, MapPin, PencilLine, Sparkles, BadgeCheck, Briefcase, MoreVertical, MessageCircle, Film, Grid3x3, Clapperboard, Bookmark, Settings2, Phone, Video, Heart, Menu, X, LogOut, Eye, Ban, AlertTriangle, Pin, Archive } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -41,6 +41,7 @@ export default function Profile() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [followBusy, setFollowBusy] = useState(false);
+  const followInFlightRef = useRef(false);
   const [privacyBusy, setPrivacyBusy] = useState(false);
   const [activeStoryGroup, setActiveStoryGroup] = useState(null);
   const [activeTab, setActiveTab] = useState("posts");
@@ -93,10 +94,11 @@ export default function Profile() {
   }, [id]);
 
   const handleFollow = async () => {
-    if (!profile || profile.is_self) {
+    if (!profile || profile.is_self || followInFlightRef.current || followBusy) {
       return;
     }
 
+    followInFlightRef.current = true;
     setFollowBusy(true);
     setError("");
 
@@ -124,6 +126,7 @@ export default function Profile() {
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      followInFlightRef.current = false;
       setFollowBusy(false);
     }
   };
@@ -554,7 +557,9 @@ export default function Profile() {
                       </div>
                     ) : (
                       <div className="grid grid-cols-3 gap-1 sm:gap-2">
-                        {userReels.map((reel) => (
+                        {[...userReels]
+                          .sort((a, b) => (b.is_pinned ? 1 : 0) - (a.is_pinned ? 1 : 0))
+                          .map((reel) => (
                           <Link 
                             key={reel.id} 
                             to={`/beat?id=${reel.id}`}
@@ -565,6 +570,20 @@ export default function Profile() {
                               alt={reel.caption} 
                               className="h-full w-full object-cover transition duration-500 group-hover:scale-110" 
                             />
+                            {(reel.is_pinned || reel.is_archived) && (
+                              <div className="absolute top-2 right-2 flex items-center gap-1 z-10 pointer-events-none">
+                                {reel.is_pinned && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-black/60 backdrop-blur-md px-2 py-0.5 text-[10px] font-bold text-white border border-white/15">
+                                    <Pin size={10} /> Pinned
+                                  </span>
+                                )}
+                                {reel.is_archived && (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/80 backdrop-blur-md px-2 py-0.5 text-[10px] font-bold text-black">
+                                    <Archive size={10} /> Archived
+                                  </span>
+                                )}
+                              </div>
+                            )}
                             <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                                <div className="flex items-center gap-1.5 text-white font-bold text-sm">
                                   <Heart size={16} fill="white" />

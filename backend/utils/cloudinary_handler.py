@@ -9,11 +9,11 @@ def upload_video_to_cloudinary(file_storage, folder="neurality/reels"):
     ext = Path(filename).suffix.lower()
     ALLOWED_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".jpg", ".jpeg", ".png", ".webp"}
     if ext not in ALLOWED_EXTENSIONS:
-        raise ValueError(f"Unsupported file extension: {ext}")
+        raise ValueError("Unsupported file extension.")
 
     mimetype = getattr(file_storage, "mimetype", "") or ""
     if not (mimetype.startswith("video/") or mimetype.startswith("image/")):
-        raise ValueError(f"Invalid file MIME type: {mimetype}")
+        raise ValueError("Invalid file MIME type.")
 
     try:
 
@@ -37,8 +37,9 @@ def upload_video_to_cloudinary(file_storage, folder="neurality/reels"):
             "thumbnail_url": result["secure_url"].replace(".mp4", ".jpg")
         }
 
-    except Exception as e:
-        raise ValueError(f"Cloudinary upload failed: {str(e)}")
+    except Exception:
+        current_app.logger.exception("Cloudinary upload failed.")
+        raise ValueError("Media upload failed. Please try again.")
 
 def delete_video_from_cloudinary(public_id):
     """

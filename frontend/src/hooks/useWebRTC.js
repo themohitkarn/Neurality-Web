@@ -1,4 +1,11 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import {
+  startScreenShareController,
+  stopScreenShareController,
+  stopStreamTracks,
+  toggleAudioTracks,
+  toggleVideoTracks,
+} from "../utils/webrtcControls";
 
 const STATES = {
   IDLE: "idle",
@@ -36,6 +43,11 @@ export default function useWebRTC(socket, user, activeCall, onCallEnded) {
 
   const pcRef = useRef(null);
   const localStreamRef = useRef(null);
+  const screenStreamRef = useRef(null);
+  const screenVideoSenderRef = useRef(null);
+  const screenAddedSenderRef = useRef(null);
+  const screenShareBusyRef = useRef(false);
+  const isScreenSharingRef = useRef(false);
   const iceQueue = useRef([]);
   const remoteDescSet = useRef(false);
   const startTime = useRef(null);
@@ -52,10 +64,18 @@ export default function useWebRTC(socket, user, activeCall, onCallEnded) {
       pcRef.current.close();
       pcRef.current = null;
     }
+    stopStreamTracks(screenStreamRef.current, { clearOnEnded: true });
+    screenStreamRef.current = null;
+    screenVideoSenderRef.current = null;
+    screenAddedSenderRef.current = null;
+    isScreenSharingRef.current = false;
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach(t => t.stop());
       localStreamRef.current = null;
     }
+    setIsMuted(false);
+    setIsVideoOff(false);
+    setIsScreenSharing(false);
     setLocalStream(null);
     setRemoteStream(null);
     setCallStatus(STATES.IDLE);
@@ -136,6 +156,10 @@ export default function useWebRTC(socket, user, activeCall, onCallEnded) {
       });
       localStreamRef.current = stream;
       setLocalStream(stream);
+      setIsMuted(false);
+      setIsVideoOff(type !== "video");
+      setIsScreenSharing(false);
+      isScreenSharingRef.current = false;
 
       const pc = createPC(targetId);
       const offer = await pc.createOffer();
@@ -155,6 +179,10 @@ export default function useWebRTC(socket, user, activeCall, onCallEnded) {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: type === "video" });
       localStreamRef.current = stream;
       setLocalStream(stream);
+      setIsMuted(false);
+      setIsVideoOff(type !== "video");
+      setIsScreenSharing(false);
+      isScreenSharingRef.current = false;
 
       const pc = createPC(targetId);
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
@@ -182,6 +210,86 @@ export default function useWebRTC(socket, user, activeCall, onCallEnded) {
     }
   }, [processIceQueue]);
 
+  const stopScreenShare = useCallback(async () => {
+    try {
+      const res = await stopScreenShareController({
+        screenStream: screenStreamRef.current,
+        localStream: localStreamRef.current,
+        pc: pcRef.current,
+        videoSender: screenVideoSenderRef.current,
+        addedSender: screenAddedSenderRef.current,
+      });
+      screenStreamRef.current = null;
+      screenVideoSenderRef.current = null;
+      screenAddedSenderRef.current = null;
+      isScreenSharingRef.current = false;
+      setIsScreenSharing(false);
+      setLocalStream(res.previewStream);
+    } catch (err) {
+      console.error("[WebRTC] Stop screen share failed:", err);
+    }
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const res = toggleAudioTracks(localStreamRef.current);
+    setIsMuted(res.isMuted);
+    return res.isMuted;
+  }, []);
+
+  const toggleVideo = useCallback(async () => {
+    const MediaStreamCtor = typeof window !== "undefined" ? window.MediaStream : null;
+    try {
+      const res = await toggleVideoTracks(localStreamRef.current, {
+        pc: pcRef.current,
+        mediaDevices: typeof navigator !== "undefined" ? navigator.mediaDevices : null,
+        MediaStreamCtor,
+      });
+      setIsVideoOff(res.isVideoOff);
+      if (res.upgraded && res.stream) {
+        setLocalStream(res.stream);
+      }
+      return res.isVideoOff;
+    } catch (err) {
+      console.error("[WebRTC] Toggle video failed:", err);
+      return isVideoOff;
+    }
+  }, [isVideoOff]);
+
+  const toggleScreenShare = useCallback(async () => {
+    if (screenShareBusyRef.current) return isScreenSharingRef.current;
+    screenShareBusyRef.current = true;
+    try {
+      if (isScreenSharingRef.current) {
+        await stopScreenShare();
+        return false;
+      }
+      const MediaStreamCtor = typeof window !== "undefined" ? window.MediaStream : null;
+      const res = await startScreenShareController({
+        localStream: localStreamRef.current,
+        pc: pcRef.current,
+        mediaDevices: typeof navigator !== "undefined" ? navigator.mediaDevices : null,
+        MediaStreamCtor,
+        onSystemStop: () => {
+          stopScreenShare();
+        },
+      });
+      screenStreamRef.current = res.screenStream;
+      screenVideoSenderRef.current = res.videoSender;
+      screenAddedSenderRef.current = res.addedSender;
+      isScreenSharingRef.current = true;
+      setIsScreenSharing(true);
+      setLocalStream(res.previewStream);
+      return true;
+    } catch (err) {
+      if (err?.name !== "NotAllowedError" && err?.name !== "AbortError") {
+        console.error("[WebRTC] Toggle screen share failed:", err);
+      }
+      return false;
+    } finally {
+      screenShareBusyRef.current = false;
+    }
+  }, [stopScreenShare]);
+
   const endCall = useCallback(() => {
     if (activeCall && socket) {
       socket.emit("call:end", { 
@@ -199,11 +307,16 @@ export default function useWebRTC(socket, user, activeCall, onCallEnded) {
     setCallStatus,
     isMuted,
     isVideoOff,
+    isScreenSharing,
+    toggleMute,
+    toggleVideo,
+    toggleScreenShare,
     startCall,
     acceptCall,
     handleAnswer,
     handleIceCandidate,
     endCall,
+    cleanup,
     STATES
   };
 }

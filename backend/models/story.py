@@ -68,6 +68,10 @@ class StorySeen(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "story_id", name="uq_story_seen_user_story"),
+    )
+
     story = db.relationship("Story", back_populates="viewers")
     user = db.relationship("User")
 
@@ -79,6 +83,10 @@ class StoryReaction(db.Model):
     user_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
     emoji = db.Column(db.String(10), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "story_id", name="uq_story_reaction_user_story"),
+    )
 
     story = db.relationship("Story", back_populates="reactions")
 

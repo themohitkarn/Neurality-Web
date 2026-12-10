@@ -547,7 +547,7 @@ export default function Signup() {
         {!googleMode && !verificationId && <p className="auth-helper">Please go back and verify your email before finishing.</p>}
         <div className="auth-captcha mt-4"><TurnstileWidget key={`signup-final-captcha-${captchaVersion}`} onToken={setCaptchaToken} /></div>
         {renderError}
-        <button className="auth-primary" type="button" onClick={finishSignup} disabled={submitting || (!googleMode && !verificationId) || captchaRequired}>{submitting ? <><LoaderCircle className="animate-spin" size={18} /> Getting things ready…</> : <>Finish signup <ArrowRight size={17} /></>}</button>
+        <button className="auth-primary" type="button" onClick={() => finishSignup(false)} disabled={submitting || (!googleMode && !verificationId) || captchaRequired}>{submitting ? <><LoaderCircle className="animate-spin" size={18} /> Getting things ready…</> : <>Finish signup <ArrowRight size={17} /></>}</button>
         <button type="button" className="auth-skip" onClick={() => finishSignup(true)}>Skip for now</button>
       </section>}
 

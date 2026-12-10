@@ -9,11 +9,15 @@ from models.reel_view import ReelView
 from models.social import (
     BlockedUser,
     CloseFriend,
+    MutedUser,
     Notification,
+    PinnedReel,
     PinnedPost,
     PostImage,
     Report,
+    RestrictedUser,
     SavedPost,
+    SupportTicket,
     StoryHighlight,
     StoryHighlightItem,
 )
@@ -21,13 +25,14 @@ from models.story import Story
 from models.user import User
 from models.device_session import DeviceSession
 from models.media_asset import MediaAsset
+from models.webauthn_credential import WebAuthnCredential
 
 
 __all__ = [
     "User", "Post", "PostImage", "Comment", "Story", "Reel",
     "MessageRequest", "FollowRequest",
-    "Notification", "SavedPost", "PinnedPost",
+    "Notification", "SavedPost", "PinnedPost", "PinnedReel",
     "StoryHighlight", "StoryHighlightItem", "CloseFriend",
-    "Report", "BlockedUser", "OtpVerification", "LinkedAccount",
-    "DeviceSession", "MediaAsset"
+    "Report", "BlockedUser", "MutedUser", "RestrictedUser", "SupportTicket", "OtpVerification", "LinkedAccount",
+    "DeviceSession", "MediaAsset", "WebAuthnCredential"
 ]

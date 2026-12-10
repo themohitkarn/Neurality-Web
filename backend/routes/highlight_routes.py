@@ -25,7 +25,8 @@ def create_highlight():
     cover_path = None
     if cover and cover.filename:
         try:
-            cover_path = save_uploaded_image(cover, category="stories")
+            access_mode = "authenticated" if g.current_user.is_private else "upload"
+            cover_path = save_uploaded_image(cover, category="highlights", access_mode=access_mode)
         except ValueError:
             pass
 

@@ -24,6 +24,8 @@ export default function Beat() {
   const [searchParams] = useSearchParams();
   const containerRef = useRef(null);
   const wheelLockRef = useRef(false);
+  const likeInFlightRef = useRef(new Set());
+  const storyInFlightRef = useRef(false);
   const nextCursorRef = useRef(null);
 
   const fetchBeats = useCallback(async (pageNum = 1, append = false) => {
@@ -155,14 +157,21 @@ export default function Beat() {
     setBeats((current) => current.filter((b) => b.author.id !== authorId));
   };
 
+  const handleBeatUpdate = (beatId, updated) => {
+    setBeats((current) => current.map((beat) => beat.id === beatId ? { ...beat, ...updated } : beat));
+  };
+
   const handleToggleLike = async (beatId) => {
+    if (likeInFlightRef.current.has(beatId)) return;
     const target = beats.find((b) => b.id === beatId);
     if (!target) return;
+
+    likeInFlightRef.current.add(beatId);
     const optimistic = !target.is_liked;
     setBeats((current) =>
       current.map((b) =>
         b.id === beatId
-          ? { ...b, is_liked: optimistic, likes_count: b.likes_count + (optimistic ? 1 : -1) }
+          ? { ...b, is_liked: optimistic, likes_count: Math.max(0, b.likes_count + (optimistic ? 1 : -1)) }
           : b,
       ),
     );
@@ -180,6 +189,8 @@ export default function Beat() {
           b.id === beatId ? { ...b, is_liked: target.is_liked, likes_count: target.likes_count } : b,
         ),
       );
+    } finally {
+      likeInFlightRef.current.delete(beatId);
     }
   };
 
@@ -189,12 +200,15 @@ export default function Beat() {
   };
 
   const handlePublishStory = async (formData) => {
+    if (storyInFlightRef.current) return;
+    storyInFlightRef.current = true;
     try {
       await storyApi.create(formData);
     } catch (err) {
       console.error(err);
       alert("Failed to publish story");
     } finally {
+      storyInFlightRef.current = false;
       setIsStoryOpen(false);
       setSharedContent(null);
     }
@@ -271,6 +285,7 @@ export default function Beat() {
             onDeleteBeat={handleDeleteBeat}
             onHideBeat={handleHideBeat}
             onBlockUser={handleBlockUser}
+            onBeatUpdate={handleBeatUpdate}
             currentUser={user}
           />
         ))}

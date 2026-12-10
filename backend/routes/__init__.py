@@ -9,6 +9,8 @@ from routes.notification_routes import notification_bp
 from routes.post_routes import post_bp
 from routes.reel_routes import reel_bp
 from routes.social_routes import social_bp
+from routes.support_routes import support_bp
+from routes.app_lock_routes import app_lock_bp
 from routes.story_routes import story_bp
 from routes.user_routes import user_bp
 from routes.share_routes import share_bp
@@ -32,4 +34,6 @@ __all__ = [
     "share_bp",
     "chat_request_bp",
     "system_bp",
+    "support_bp",
+    "app_lock_bp",
 ]

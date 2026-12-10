@@ -7,6 +7,7 @@ const INTERVALS = [
   { id: 60, label: "1 Minute", desc: "Quick notes and signals", value: 60 },
   { id: 3600, label: "1 Hour", desc: "Short term memory", value: 3600 },
   { id: 86400, label: "24 Hours", desc: "Daily cycle", value: 86400 },
+  { id: 604800, label: "7 Days", desc: "Weekly cycle", value: 604800 },
 ];
 
 export default function DisappearingMessagesSelector({ isOpen, onClose, activeValue, onSelect }) {

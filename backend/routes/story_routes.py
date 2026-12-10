@@ -3,9 +3,10 @@ from datetime import datetime
 import json
 
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 from flask import Blueprint, g, jsonify, request
 
-from extensions import db
+from extensions import db, limiter
 from models.story import Story, StorySeen, StoryReaction
 from models.user import User
 from utils.image_handler import delete_image, save_uploaded_image
@@ -18,6 +19,7 @@ story_bp = Blueprint("stories", __name__)
 
 
 @story_bp.post("/create")
+@limiter.limit("10 per minute")
 @token_required
 def create_story():
     image = request.files.get("image")
@@ -32,9 +34,9 @@ def create_story():
 
     try:
         if media_type == "video":
-            image_path = process_uploaded_story_video(image)
+            image_path = process_uploaded_story_video(image, access_mode="authenticated")
         else:
-            image_path = save_uploaded_image(image, category="stories")
+            image_path = save_uploaded_image(image, category="stories", access_mode="authenticated")
     except ValueError as exc:
         return jsonify({"message": str(exc)}), 400
 
@@ -73,12 +75,15 @@ def create_story():
 @story_bp.get("/feed")
 @token_required
 def get_stories():
+    from models.social import MutedUser
     from models.associations import followers as followers_table
     from utils.pagination import cursor_page
     following_ids = db.session.query(followers_table.c.followed_id).filter(followers_table.c.follower_id == g.current_user.id)
 
     # Get active stories (not expired)
     query = Story.query.filter(Story.expires_at > datetime.utcnow())
+    muted_ids = db.session.query(MutedUser.muted_user_id).filter_by(user_id=g.current_user.id)
+    query = query.filter(~Story.user_id.in_(muted_ids))
     
     # Filter by following or public users
     query = query.join(User, Story.user_id == User.id).filter(
@@ -125,31 +130,49 @@ def get_stories():
 @story_bp.post("/<int:story_id>/seen")
 @token_required
 def mark_story_seen(story_id):
-    story = Story.query.get_or_404(story_id)
-    
+    story = db.session.get(Story, story_id)
+    if not story:
+        return jsonify({"message": "Story not found."}), 404
+
     existing = StorySeen.query.filter_by(story_id=story_id, user_id=g.current_user.id).first()
     if not existing:
         seen = StorySeen(story_id=story_id, user_id=g.current_user.id)
         db.session.add(seen)
-        db.session.commit()
-    
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+
     return jsonify({"message": "Story marked as seen."})
 
 
 @story_bp.post("/<int:story_id>/react")
+@limiter.limit("30 per minute")
 @token_required
 def react_to_story(story_id):
     from routes.notification_routes import create_notification
 
-    emoji = request.json.get("emoji")
+    payload = request.get_json(silent=True) or {}
+    emoji = payload.get("emoji")
+    if not emoji or not isinstance(emoji, str):
+        return jsonify({"message": "Emoji is required."}), 400
+    emoji = emoji.strip()[:10]
     if not emoji:
         return jsonify({"message": "Emoji is required."}), 400
-        
-    story = Story.query.get_or_404(story_id)
-    
+
+    story = db.session.get(Story, story_id)
+    if not story:
+        return jsonify({"message": "Story not found."}), 404
+
+    existing = StoryReaction.query.filter_by(story_id=story_id, user_id=g.current_user.id).first()
+    if existing:
+        if existing.emoji != emoji:
+            existing.emoji = emoji
+            db.session.commit()
+        return jsonify({"message": "Reaction saved.", "reaction": existing.to_dict()})
+
     reaction = StoryReaction(story_id=story_id, user_id=g.current_user.id, emoji=emoji)
     db.session.add(reaction)
-
     create_notification(
         user_id=story.user_id,
         actor_id=g.current_user.id,
@@ -159,8 +182,18 @@ def react_to_story(story_id):
         body=emoji,
     )
 
-    db.session.commit()
-    
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        existing = StoryReaction.query.filter_by(story_id=story_id, user_id=g.current_user.id).first()
+        if existing:
+            if existing.emoji != emoji:
+                existing.emoji = emoji
+                db.session.commit()
+            return jsonify({"message": "Reaction saved.", "reaction": existing.to_dict()})
+        return jsonify({"message": "Reaction saved."})
+
     return jsonify({"message": "Reaction added.", "reaction": reaction.to_dict()})
 
 

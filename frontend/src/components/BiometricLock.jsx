@@ -1,147 +1,404 @@
-import { useState, useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Fingerprint, ShieldCheck, KeyRound, Unlock } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { motion } from "framer-motion";
+import {
+  AlertCircle,
+  Delete,
+  Fingerprint,
+  KeyRound,
+  Lock,
+  LogOut,
+  ShieldCheck,
+} from "lucide-react";
+import { appLockApi, getErrorMessage } from "../services/api";
+import { getPasskeyAssertion, isWebAuthnSupported } from "../utils/webauthn";
 
-export default function BiometricLock({ onUnlock }) {
-  const [status, setStatus] = useState("idle"); // idle, authenticating, success, error
+export default function BiometricLock({ onUnlock, onLogout }) {
+  const [status, setStatus] = useState(null);
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [mode, setMode] = useState("pin"); // "passkey" | "pin"
   const [pin, setPin] = useState("");
-  const [showPin, setShowPin] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [unlocked, setUnlocked] = useState(false);
+  const [error, setError] = useState("");
+  const [lockoutSeconds, setLockoutSeconds] = useState(0);
 
-  const handleBiometricAuth = async () => {
-    setStatus("authenticating");
-    
-    // Simulate biometric delay
+  const verifyBusyRef = useRef(false);
+  const webAuthnAvailable = isWebAuthnSupported();
+
+  const loadStatus = useCallback(async () => {
+    setLoadingStatus(true);
+    try {
+      const { data } = await appLockApi.getStatus();
+      setStatus(data);
+      const canPasskey =
+        Boolean(data?.passkey_count > 0) &&
+        Boolean(data?.webauthn_configured) &&
+        webAuthnAvailable;
+
+      if (canPasskey && !data?.has_pin) {
+        setMode("passkey");
+      } else if (canPasskey) {
+        setMode("passkey");
+      } else {
+        setMode("pin");
+      }
+
+      if (data?.is_locked_out && data?.retry_after_seconds > 0) {
+        setLockoutSeconds(Number(data.retry_after_seconds));
+        setError(`Too many failed attempts. Try again in ${data.retry_after_seconds}s.`);
+      }
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setLoadingStatus(false);
+    }
+  }, [webAuthnAvailable]);
+
+  useEffect(() => {
+    loadStatus();
+  }, [loadStatus]);
+
+  useEffect(() => {
+    if (lockoutSeconds <= 0) return undefined;
+    const timer = setInterval(() => {
+      setLockoutSeconds((prev) => {
+        if (prev <= 1) {
+          setError("");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutSeconds]);
+
+  const completeUnlock = useCallback(() => {
+    setUnlocked(true);
+    setError("");
     setTimeout(() => {
-      // In a real app, we'd use navigator.credentials.get() with WebAuthn
-      setStatus("success");
-      setTimeout(onUnlock, 800);
-    }, 1500);
-  };
+      onUnlock?.();
+    }, 180);
+  }, [onUnlock]);
 
-  const handlePinSubmit = (e) => {
-    e.preventDefault();
-    if (pin === "1234") { // Mock PIN
-      setStatus("success");
-      setTimeout(onUnlock, 500);
-    } else {
-      setStatus("error");
+  const handleVerifyPin = async (pinToVerify = pin) => {
+    if (verifyBusyRef.current || verifying || lockoutSeconds > 0) return;
+    if (!/^\d{4,8}$/.test(pinToVerify)) {
+      setError("Enter your 4 to 8 digit PIN.");
+      return;
+    }
+
+    verifyBusyRef.current = true;
+    setVerifying(true);
+    setError("");
+    try {
+      const { data } = await appLockApi.verifyPin(pinToVerify);
+      if (data?.verified) {
+        completeUnlock();
+      } else {
+        setError(data?.message || "Verification failed.");
+      }
+    } catch (err) {
+      const payload = err?.response?.data;
+      if (err?.response?.status === 429) {
+        const retryAfter = Number(payload?.retry_after_seconds || 30);
+        setLockoutSeconds(retryAfter);
+        setError(payload?.message || `Locked for ${retryAfter}s.`);
+      } else {
+        setError(payload?.message || getErrorMessage(err));
+      }
       setPin("");
-      setTimeout(() => setStatus("idle"), 1000);
+    } finally {
+      verifyBusyRef.current = false;
+      setVerifying(false);
     }
   };
 
+  const handlePasskeyUnlock = async () => {
+    if (verifyBusyRef.current || verifying) return;
+    verifyBusyRef.current = true;
+    setVerifying(true);
+    setError("");
+
+    try {
+      const { data: optData } = await appLockApi.getAuthenticationOptions();
+      const assertion = await getPasskeyAssertion(optData.options);
+      const { data: verifyData } = await appLockApi.verifyAuthentication(
+        optData.challenge_id,
+        assertion
+      );
+      if (verifyData?.verified) {
+        setLockoutSeconds(0);
+        completeUnlock();
+      } else {
+        setError("Passkey verification did not complete.");
+      }
+    } catch (err) {
+      if (err?.name === "NotAllowedError" || err?.name === "AbortError") {
+        setError("Passkey verification cancelled. Try again or switch to PIN.");
+      } else {
+        setError(err?.response?.data?.message || err?.message || getErrorMessage(err));
+      }
+    } finally {
+      verifyBusyRef.current = false;
+      setVerifying(false);
+    }
+  };
+
+  const handleKeypadDigit = (digit) => {
+    if (verifying || lockoutSeconds > 0 || pin.length >= 8) return;
+    setError("");
+    setPin((prev) => prev + digit);
+  };
+
+  const handleBackspace = () => {
+    if (verifying || lockoutSeconds > 0) return;
+    setError("");
+    setPin((prev) => prev.slice(0, -1));
+  };
+
+  const hasPin = Boolean(status?.has_pin);
+  const canUsePasskey =
+    Boolean(status?.passkey_count > 0) &&
+    Boolean(status?.webauthn_configured) &&
+    webAuthnAvailable;
+
   return (
-    <motion.div 
+    <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
-      className="fixed inset-0 z-[1000] bg-zinc-950 flex flex-col items-center justify-center p-6"
+      exit={{ opacity: 0 }}
+      data-testid="biometric-lock-overlay"
+      className="fixed inset-0 z-[1000] bg-zinc-950/90 backdrop-blur-2xl flex items-center justify-center p-4 sm:p-6 select-none"
     >
-      <div className="absolute inset-0 bg-gradient-to-b from-indigo-500/5 via-transparent to-transparent pointer-events-none" />
-      
-      <div className="w-full max-w-sm flex flex-col items-center text-center space-y-12">
-        <header className="space-y-4">
-          <div className="w-20 h-20 bg-indigo-500/10 rounded-3xl flex items-center justify-center text-indigo-400 mx-auto border border-indigo-500/20">
-            <ShieldCheck size={40} />
-          </div>
-          <div>
-            <h1 className="text-3xl font-black text-white tracking-tight italic">NEURALITY SECURE</h1>
-            <p className="text-zinc-500 text-sm font-medium mt-2">Biometric authentication required</p>
-          </div>
-        </header>
-
-        <AnimatePresence mode="wait">
-          {!showPin ? (
-            <motion.div 
-              key="biometric"
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="w-full flex flex-col items-center gap-8"
-            >
-              <button 
-                onClick={handleBiometricAuth}
-                disabled={status === "authenticating" || status === "success"}
-                className={`relative w-32 h-32 rounded-full flex items-center justify-center transition-all duration-500 ${
-                  status === "success" ? "bg-emerald-500 text-black" : 
-                  status === "error" ? "bg-rose-500 text-white" : 
-                  "bg-white/5 text-white/50 hover:bg-white/10"
-                }`}
-              >
-                {status === "authenticating" && (
-                  <motion.div 
-                    animate={{ rotate: 360 }}
-                    transition={{ repeat: Infinity, duration: 2, ease: "linear" }}
-                    className="absolute inset-0 border-4 border-indigo-500 border-t-transparent rounded-full"
-                  />
-                )}
-                {status === "success" ? <Unlock size={48} /> : <Fingerprint size={48} />}
-              </button>
-              
-              <button 
-                onClick={() => setShowPin(true)}
-                className="text-indigo-400 text-xs font-black uppercase tracking-[0.2em] hover:text-indigo-300 transition-colors"
-              >
-                Use Security PIN
-              </button>
-            </motion.div>
+      <div className="w-full max-w-sm rounded-[32px] bg-[color:var(--bg-card,#111114)] border border-[color:var(--border,rgba(255,255,255,0.12))] p-6 sm:p-8 flex flex-col items-center text-center shadow-2xl">
+        <motion.div
+          animate={
+            unlocked
+              ? { scale: [1, 1.08, 1] }
+              : error
+              ? { x: [-6, 6, -6, 6, 0] }
+              : {}
+          }
+          transition={{ duration: 0.35 }}
+          className={`w-16 h-16 rounded-2xl flex items-center justify-center mb-5 border ${
+            unlocked
+              ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-500"
+              : error
+              ? "bg-red-500/15 border-red-500/40 text-red-500"
+              : "bg-[color:var(--accent-soft,rgba(244,63,94,0.12))] border-[color:var(--border,rgba(255,255,255,0.1))] text-[color:var(--accent,#f43f5e)]"
+          }`}
+        >
+          {unlocked ? (
+            <ShieldCheck size={30} />
+          ) : mode === "passkey" && canUsePasskey ? (
+            <Fingerprint size={30} />
           ) : (
-            <motion.form 
-              key="pin"
-              initial={{ x: 20, opacity: 0 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: -20, opacity: 0 }}
-              onSubmit={handlePinSubmit}
-              className="w-full space-y-8"
-            >
-              <div className="flex justify-center gap-4">
-                {[0, 1, 2, 3].map((i) => (
-                  <div 
-                    key={i} 
-                    className={`w-4 h-4 rounded-full border-2 border-indigo-500/50 transition-all duration-300 ${pin.length > i ? "bg-indigo-500 scale-125" : ""}`} 
-                  />
-                ))}
-              </div>
-              
-              <input 
-                type="password"
-                maxLength={4}
-                autoFocus
-                value={pin}
-                onChange={(e) => setPin(e.target.value)}
-                className="sr-only"
-              />
-              
-              <div className="grid grid-cols-3 gap-4">
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9, "back", 0, "clear"].map((val, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => {
-                      if (val === "back") setPin(p => p.slice(0, -1));
-                      else if (val === "clear") setPin("");
-                      else if (typeof val === "number" && pin.length < 4) setPin(p => p + val);
-                    }}
-                    className="w-full aspect-square rounded-2xl bg-white/5 text-xl font-bold text-white hover:bg-white/10 active:scale-90 transition-all flex items-center justify-center"
-                  >
-                    {val === "back" ? <KeyRound size={20} /> : val === "clear" ? "C" : val}
-                  </button>
-                ))}
-              </div>
-
-              <button 
-                type="button"
-                onClick={() => setShowPin(false)}
-                className="text-zinc-500 text-xs font-black uppercase tracking-[0.2em]"
-              >
-                Return to Biometrics
-              </button>
-            </motion.form>
+            <Lock size={28} />
           )}
-        </AnimatePresence>
+        </motion.div>
 
-        <footer className="text-[10px] text-white/20 uppercase tracking-[0.3em] font-bold">
-          End-to-End Encryption Verified
-        </footer>
+        <h1 className="text-xl font-bold tracking-tight text-ink">
+          Neurality Locked
+        </h1>
+        <p className="mt-1.5 text-xs text-[color:var(--text-muted)]">
+          {unlocked
+            ? "Identity verified"
+            : mode === "passkey" && canUsePasskey
+            ? "Verify with your registered device passkey"
+            : "Enter your 4–8 digit App Lock PIN"}
+        </p>
+
+        {hasPin && canUsePasskey && (
+          <div className="mt-5 inline-flex rounded-full p-1 bg-zinc-100 dark:bg-zinc-900 border border-[color:var(--border)]">
+            <button
+              type="button"
+              onClick={() => {
+                setMode("passkey");
+                setError("");
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                mode === "passkey"
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 shadow-sm"
+                  : "text-[color:var(--text-muted)]"
+              }`}
+            >
+              Passkey
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("pin");
+                setError("");
+              }}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
+                mode === "pin"
+                  ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 shadow-sm"
+                  : "text-[color:var(--text-muted)]"
+              }`}
+            >
+              PIN
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-4 w-full flex items-center gap-2 rounded-2xl bg-red-500/10 border border-red-500/20 px-3.5 py-2.5 text-left text-xs text-red-500"
+          >
+            <AlertCircle size={15} className="shrink-0" />
+            <span>
+              {lockoutSeconds > 0
+                ? `Too many failed attempts. Try again in ${lockoutSeconds}s.`
+                : error}
+            </span>
+          </div>
+        )}
+
+        {loadingStatus ? (
+          <div className="py-10 text-xs text-[color:var(--text-muted)]">
+            Checking security status…
+          </div>
+        ) : mode === "passkey" && canUsePasskey ? (
+          <div className="w-full mt-6 space-y-3">
+            <button
+              type="button"
+              onClick={handlePasskeyUnlock}
+              disabled={verifying}
+              data-testid="unlock-passkey-btn"
+              className="w-full py-3.5 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 text-sm font-bold flex items-center justify-center gap-2 shadow-lg transition-all active:scale-[0.98] disabled:opacity-50"
+            >
+              <Fingerprint size={18} />
+              <span>{verifying ? "Waiting for passkey…" : "Unlock with Passkey"}</span>
+            </button>
+            {hasPin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMode("pin");
+                  setError("");
+                }}
+                className="w-full py-2.5 rounded-2xl border border-[color:var(--border)] text-xs font-semibold text-ink hover:bg-zinc-100/50 dark:hover:bg-zinc-800/40 transition-all"
+              >
+                Use App PIN instead
+              </button>
+            )}
+          </div>
+        ) : hasPin ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleVerifyPin();
+            }}
+            className="w-full mt-5 space-y-4"
+          >
+            <input
+              type="password"
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={8}
+              value={pin}
+              onChange={(e) => {
+                if (lockoutSeconds > 0 || verifying) return;
+                setError("");
+                setPin(e.target.value.replace(/\D/g, "").slice(0, 8));
+              }}
+              placeholder="Enter PIN (4–8 digits)"
+              aria-label="App Lock PIN"
+              data-testid="app-lock-pin-input"
+              disabled={verifying || lockoutSeconds > 0}
+              className="w-full text-center tracking-[0.45em] text-lg font-bold py-3 px-4 rounded-2xl bg-zinc-100 dark:bg-zinc-900/70 border border-[color:var(--border)] text-ink focus:outline-none focus:ring-2 focus:ring-[color:var(--accent,#f43f5e)] disabled:opacity-50"
+            />
+
+            <div className="grid grid-cols-3 gap-2.5 max-w-[260px] mx-auto">
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => handleKeypadDigit(String(num))}
+                  disabled={verifying || lockoutSeconds > 0}
+                  className="h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-900 border border-[color:var(--border)] text-lg font-bold text-ink hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-all active:scale-95 disabled:opacity-40"
+                >
+                  {num}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setPin("");
+                  setError("");
+                }}
+                disabled={verifying || lockoutSeconds > 0}
+                className="h-12 rounded-2xl text-xs font-bold uppercase tracking-wider text-[color:var(--text-muted)] hover:text-ink transition-all disabled:opacity-40"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => handleKeypadDigit("0")}
+                disabled={verifying || lockoutSeconds > 0}
+                className="h-12 rounded-2xl bg-zinc-100 dark:bg-zinc-900 border border-[color:var(--border)] text-lg font-bold text-ink hover:bg-zinc-200/70 dark:hover:bg-zinc-800 transition-all active:scale-95 disabled:opacity-40"
+              >
+                0
+              </button>
+              <button
+                type="button"
+                onClick={handleBackspace}
+                disabled={verifying || lockoutSeconds > 0}
+                aria-label="Backspace"
+                className="h-12 rounded-2xl flex items-center justify-center text-[color:var(--text-muted)] hover:text-ink transition-all disabled:opacity-40"
+              >
+                <Delete size={18} />
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              disabled={verifying || lockoutSeconds > 0 || pin.length < 4}
+              data-testid="unlock-pin-submit"
+              className="w-full py-3 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 text-sm font-bold flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-45"
+            >
+              <KeyRound size={16} />
+              <span>
+                {lockoutSeconds > 0
+                  ? `Locked (${lockoutSeconds}s)`
+                  : verifying
+                  ? "Verifying…"
+                  : "Unlock"}
+              </span>
+            </button>
+          </form>
+        ) : (
+          <div className="w-full mt-5 space-y-3 text-xs text-[color:var(--text-muted)]">
+            <p>
+              No local unlock factor is available in this browser
+              {!webAuthnAvailable && status?.passkey_count > 0
+                ? " because WebAuthn is unsupported here."
+                : "."}
+            </p>
+            {status?.passkey_count === 0 && (
+              <button
+                type="button"
+                onClick={completeUnlock}
+                className="w-full py-2.5 rounded-2xl bg-zinc-900 dark:bg-white text-white dark:text-zinc-900 font-bold"
+              >
+                Continue
+              </button>
+            )}
+          </div>
+        )}
+
+        {typeof onLogout === "function" && (
+          <button
+            type="button"
+            onClick={onLogout}
+            data-testid="app-lock-logout"
+            className="mt-6 inline-flex items-center gap-1.5 text-xs font-semibold text-[color:var(--text-muted)] hover:text-ink transition-colors"
+          >
+            <LogOut size={13} />
+            <span>Sign out &amp; switch account</span>
+          </button>
+        )}
       </div>
     </motion.div>
   );

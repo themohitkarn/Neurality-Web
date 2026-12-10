@@ -18,12 +18,21 @@ export default function PostCard({ post, onToggleLike, onAddComment, onDeleteCom
   const [showComments, setShowComments] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [saved, setSaved] = useState(post.is_saved || false);
+  const [reposted, setReposted] = useState(post.is_reposted || false);
+  const [repostsCount, setRepostsCount] = useState(post.reposts_count || 0);
+  const [likeBusy, setLikeBusy] = useState(false);
+  const [repostBusy, setRepostBusy] = useState(false);
+  const [saveBusy, setSaveBusy] = useState(false);
   const [isMuted, setIsMuted] = useState(post.is_muted !== false);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isHidden, setIsHidden] = useState(false);
   const lastTapRef = useRef(0);
+  const likeInFlightRef = useRef(false);
+  const repostInFlightRef = useRef(false);
+  const saveInFlightRef = useRef(false);
+  const commentInFlightRef = useRef(false);
   
   const isOwner = currentUser && String(post.author.id) === String(currentUser?.id);
 
@@ -121,12 +130,67 @@ export default function PostCard({ post, onToggleLike, onAddComment, onDeleteCom
     }
   }, [isActive]);
 
+  const handleToggleLikeSafe = async () => {
+    if (likeInFlightRef.current) return;
+    likeInFlightRef.current = true;
+    setLikeBusy(true);
+    if (!post.is_liked) hapticMedium();
+    try {
+      await onToggleLike?.(post.id);
+    } finally {
+      likeInFlightRef.current = false;
+      setLikeBusy(false);
+    }
+  };
+
+  const handleToggleRepost = async () => {
+    if (repostInFlightRef.current) return;
+    repostInFlightRef.current = true;
+    setRepostBusy(true);
+    hapticMedium();
+    const prevReposted = reposted;
+    const prevCount = repostsCount;
+    setReposted(!prevReposted);
+    setRepostsCount(Math.max(0, prevCount + (prevReposted ? -1 : 1)));
+    try {
+      const { data } = await postApi.toggleRepost(post.id);
+      setReposted(Boolean(data.reposted));
+      if (typeof data.reposts_count === "number") {
+        setRepostsCount(data.reposts_count);
+      }
+    } catch (err) {
+      console.error(err);
+      setReposted(prevReposted);
+      setRepostsCount(prevCount);
+    } finally {
+      repostInFlightRef.current = false;
+      setRepostBusy(false);
+    }
+  };
+
+  const handleToggleSave = async () => {
+    if (saveInFlightRef.current) return;
+    saveInFlightRef.current = true;
+    setSaveBusy(true);
+    hapticLight();
+    const prev = saved;
+    setSaved(!prev);
+    try {
+      const { data } = await socialApi.toggleSave(post.id);
+      setSaved(Boolean(data.saved));
+    } catch {
+      setSaved(prev);
+    } finally {
+      saveInFlightRef.current = false;
+      setSaveBusy(false);
+    }
+  };
+
   const handleDoubleTap = () => {
     const now = Date.now();
     if (now - lastTapRef.current < 300) {
-      if (!post.is_liked) {
-        onToggleLike(post.id);
-        hapticMedium();
+      if (!post.is_liked && !likeInFlightRef.current) {
+        handleToggleLikeSafe();
       }
       setShowHeartOverlay(true);
       setTimeout(() => setShowHeartOverlay(false), 800);
@@ -136,11 +200,16 @@ export default function PostCard({ post, onToggleLike, onAddComment, onDeleteCom
 
   const handleSubmitComment = async (e) => {
     e.preventDefault();
-    if (!commentDraft.trim() || submitting) return;
+    if (!commentDraft.trim() || commentInFlightRef.current || submitting) return;
+    commentInFlightRef.current = true;
     setSubmitting(true);
-    const success = await onAddComment(post.id, commentDraft.trim());
-    if (success) setCommentDraft("");
-    setSubmitting(false);
+    try {
+      const success = await onAddComment(post.id, commentDraft.trim());
+      if (success) setCommentDraft("");
+    } finally {
+      commentInFlightRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   const timeAgo = (dateStr) => {
@@ -298,11 +367,9 @@ export default function PostCard({ post, onToggleLike, onAddComment, onDeleteCom
         <div className="flex items-center gap-4">
           <button
             type="button"
-            onClick={() => {
-              onToggleLike(post.id);
-              if (!post.is_liked) hapticMedium();
-            }}
-            className="transition-transform duration-200 active:scale-75"
+            disabled={likeBusy}
+            onClick={handleToggleLikeSafe}
+            className="transition-transform duration-200 active:scale-75 disabled:opacity-50"
           >
             <Heart
               size={24}
@@ -327,29 +394,18 @@ export default function PostCard({ post, onToggleLike, onAddComment, onDeleteCom
           </button>
           <button 
             type="button" 
-            onClick={async () => {
-              hapticMedium();
-              try {
-                await postApi.toggleRepost(post.id);
-              } catch (err) { console.error(err); }
-            }}
-            className="transition-transform duration-200 active:scale-75"
+            disabled={repostBusy}
+            onClick={handleToggleRepost}
+            className="transition-transform duration-200 active:scale-75 disabled:opacity-50"
           >
-            <Repeat size={22} strokeWidth={1.8} />
+            <Repeat size={22} strokeWidth={1.8} className={reposted ? "text-emerald-500" : ""} />
           </button>
         </div>
         <button 
           type="button" 
-          onClick={async () => {
-            hapticLight();
-            const prev = saved;
-            setSaved(!prev);
-            try {
-              const { data } = await socialApi.toggleSave(post.id);
-              setSaved(data.saved);
-            } catch { setSaved(prev); }
-          }}
-          className="transition-transform duration-200 active:scale-75"
+          disabled={saveBusy}
+          onClick={handleToggleSave}
+          className="transition-transform duration-200 active:scale-75 disabled:opacity-50"
         >
           <Bookmark size={24} strokeWidth={1.8} fill={saved ? "var(--text-primary)" : "none"} />
         </button>

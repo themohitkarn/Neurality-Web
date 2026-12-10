@@ -154,13 +154,14 @@ def generate_caption_suggestions(prompt=None, image_file=None):
         with urllib_request.urlopen(request, timeout=45) as response:
             response_payload = json.loads(response.read().decode("utf-8"))
     except urllib_error.HTTPError as exc:
-        details = exc.read().decode("utf-8", errors="ignore")
+        current_app.logger.error("Gemini API HTTP error (status=%s).", exc.code)
         raise CaptionGenerationError(
-            f"Gemini request failed with status {exc.code}: {details or exc.reason}",
+            "Caption generation service failed. Please try again.",
             status_code=502,
         ) from exc
     except urllib_error.URLError as exc:
-        raise CaptionGenerationError(f"Unable to reach Gemini API: {exc.reason}", status_code=502) from exc
+        current_app.logger.error("Unable to reach Gemini API.")
+        raise CaptionGenerationError("Unable to reach caption generation service.", status_code=502) from exc
 
     try:
         raw_text = response_payload["candidates"][0]["content"]["parts"][0]["text"]

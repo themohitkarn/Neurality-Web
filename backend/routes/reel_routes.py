@@ -1,13 +1,17 @@
-from sqlalchemy import or_
-from flask import Blueprint, g, jsonify, request
+from sqlalchemy import case, or_
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
+from flask import Blueprint, current_app, g, jsonify, request
 
 import re
 from extensions import db, limiter
 from models.reel import Reel
 from models.reel_view import ReelView
 from models.user import User
-from models.social import BlockedUser, HiddenContent
+from models.social import BlockedUser, HiddenContent, MutedUser
+from models.social import PinnedReel
 from utils.jwt_helper import token_required
+from utils.media_storage import MediaStorageError
 from utils.video_handler import delete_video, process_uploaded_video
 from utils.cloudinary_handler import delete_video_from_cloudinary
 
@@ -33,7 +37,8 @@ def upload_reel():
         return jsonify({"message": "A video file is required for reels."}), 400
 
     try:
-        upload_data = process_uploaded_video(video)
+        access_mode = "authenticated" if g.current_user.is_private else "upload"
+        upload_data = process_uploaded_video(video, access_mode=access_mode)
         
         reel = Reel(
             user_id=g.current_user.id,
@@ -49,6 +54,12 @@ def upload_reel():
         )
         db.session.add(reel)
         db.session.commit()
+    except MediaStorageError:
+        db.session.rollback()
+        if 'upload_data' in locals():
+            delete_video(upload_data.get("video_path"))
+            delete_video(upload_data.get("thumbnail_path"))
+        raise
     except Exception:
         db.session.rollback()
         if 'upload_data' in locals():
@@ -170,12 +181,14 @@ def get_reel_feed():
     # Filter out blocked/blocking users and hidden reels
     blocked_ids = db.session.query(BlockedUser.blocked_id).filter_by(blocker_id=g.current_user.id)
     blocker_ids = db.session.query(BlockedUser.blocker_id).filter_by(blocked_id=g.current_user.id)
+    muted_ids = db.session.query(MutedUser.muted_user_id).filter_by(user_id=g.current_user.id)
 
     hidden_reel_ids = db.session.query(HiddenContent.reel_id).filter_by(user_id=g.current_user.id).filter(HiddenContent.reel_id.isnot(None))
 
     query = Reel.query
-    query = query.filter(~Reel.user_id.in_(blocked_ids)).filter(~Reel.user_id.in_(blocker_ids))
+    query = query.filter(~Reel.user_id.in_(blocked_ids)).filter(~Reel.user_id.in_(blocker_ids)).filter(~Reel.user_id.in_(muted_ids))
     query = query.filter(~Reel.id.in_(hidden_reel_ids))
+    query = query.filter(Reel.is_archived.is_(False))
 
     # Keep feed limited to following and self; fall back to public content when empty.
     query_filtered = query.filter(or_(Reel.user_id == g.current_user.id, Reel.user_id.in_(following_ids)))
@@ -217,12 +230,25 @@ def get_user_reels(user_id):
             return jsonify({"reels": [], "message": "This account is private."}), 403
 
     try:
-        items, next_cursor, per_page = cursor_page(Reel.query.filter_by(user_id=user_id), Reel, default_limit=9, max_limit=50)
+        query = Reel.query.filter_by(user_id=user_id)
+        if user_id != g.current_user.id:
+            query = query.filter(Reel.is_archived.is_(False))
+        items, next_cursor, per_page = cursor_page(query, Reel, default_limit=9, max_limit=50)
     except ValueError as exc:
         return jsonify({"message": str(exc)}), 400
 
+    pinned_ids = {
+        row[0]: row[1]
+        for row in db.session.query(PinnedReel.reel_id, PinnedReel.position)
+        .filter_by(user_id=user_id)
+        .all()
+    }
+    serialized = [reel.to_dict(current_user_id=g.current_user.id) for reel in items]
+    if not request.args.get("cursor") and pinned_ids:
+        serialized.sort(key=lambda item: (0 if item["id"] in pinned_ids else 1, pinned_ids.get(item["id"], 999)))
+
     return jsonify({
-        "reels": [reel.to_dict(current_user_id=g.current_user.id) for reel in items],
+        "reels": serialized,
         "per_page": per_page,
         "has_next": next_cursor is not None,
         "next_cursor": next_cursor,
@@ -249,9 +275,86 @@ def delete_reel(reel_id):
         db.session.delete(reel)
         db.session.commit()
         return jsonify({"message": "Reel deleted successfully."}), 200
-    except Exception as e:
+    except Exception:
         db.session.rollback()
-        return jsonify({"message": f"Delete failed: {str(e)}"}), 500
+        current_app.logger.exception("Reel deletion failed.")
+        return jsonify({"message": "Unable to delete reel."}), 500
+
+
+@reel_bp.patch("/<int:reel_id>")
+@limiter.limit("30 per minute")
+@token_required
+def update_reel(reel_id):
+    reel = db.session.get(Reel, reel_id)
+    if not reel:
+        return jsonify({"message": "Reel not found."}), 404
+    if reel.user_id != g.current_user.id:
+        return jsonify({"message": "You are not authorized to edit this reel."}), 403
+    payload = request.get_json(silent=True) or {}
+    if "caption" in payload:
+        import bleach
+        caption = bleach.clean(str(payload.get("caption") or "").strip())
+        if len(caption) > 500:
+            return jsonify({"message": "Caption must be 500 characters or fewer."}), 400
+        reel.caption = caption or None
+    if "is_archived" in payload:
+        if not isinstance(payload["is_archived"], bool):
+            return jsonify({"message": "Archive state must be true or false."}), 400
+        reel.is_archived = payload["is_archived"]
+    if "comments_enabled" in payload:
+        if not isinstance(payload["comments_enabled"], bool):
+            return jsonify({"message": "Comments state must be true or false."}), 400
+        reel.comments_enabled = payload["comments_enabled"]
+    db.session.commit()
+    return jsonify({"message": "Reel updated.", "reel": reel.to_dict(g.current_user.id)})
+
+
+@reel_bp.post("/<int:reel_id>/pin")
+@limiter.limit("20 per minute")
+@token_required
+def toggle_pin_reel(reel_id):
+    reel = db.session.get(Reel, reel_id)
+    if not reel:
+        return jsonify({"message": "Reel not found."}), 404
+    if reel.user_id != g.current_user.id:
+        return jsonify({"message": "You are not authorized to pin this reel."}), 403
+    db.session.query(User.id).filter_by(id=g.current_user.id).with_for_update().first()
+    existing = PinnedReel.query.filter_by(user_id=g.current_user.id, reel_id=reel_id).first()
+    if existing:
+        db.session.delete(existing)
+        db.session.commit()
+        return jsonify({"message": "Reel unpinned.", "pinned": False})
+    count = PinnedReel.query.filter_by(user_id=g.current_user.id).count()
+    if count >= 3:
+        db.session.rollback()
+        return jsonify({"message": "You can only pin up to 3 items."}), 400
+    db.session.add(PinnedReel(user_id=g.current_user.id, reel_id=reel_id, position=count))
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"message": "Unable to update pin state."}), 409
+    return jsonify({"message": "Reel pinned.", "pinned": True})
+
+
+@reel_bp.get("/<int:reel_id>/insights")
+@limiter.limit("60 per minute")
+@token_required
+def reel_insights(reel_id):
+    reel = db.session.get(Reel, reel_id)
+    if not reel:
+        return jsonify({"message": "Reel not found."}), 404
+    if reel.user_id != g.current_user.id:
+        return jsonify({"message": "Insights are only available to the owner."}), 403
+    from sqlalchemy import func
+    watch_time = db.session.query(func.coalesce(func.sum(ReelView.watch_time), 0)).filter_by(reel_id=reel_id).scalar()
+    saves = getattr(reel, "saves_count", 0) or 0
+    return jsonify({"insights": {
+        "views": reel.views_count or 0,
+        "likes": reel.liked_by.count(),
+        "saves": saves,
+        "watch_time_seconds": int(watch_time or 0),
+    }})
 
 
 @reel_bp.post("/like/<int:reel_id>")
@@ -287,7 +390,12 @@ def toggle_reel_like(reel_id):
             target_id=reel.id,
         )
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except (IntegrityError, StaleDataError):
+        db.session.rollback()
+        liked = g.current_user.liked_reels.filter(Reel.id == reel.id).count() > 0
+        message = "Reel liked." if liked else "Reel unliked."
 
     return jsonify(
         {
@@ -324,7 +432,12 @@ def toggle_reel_repost(reel_id):
             target_id=reel.id,
         )
 
-    db.session.commit()
+    try:
+        db.session.commit()
+    except (IntegrityError, StaleDataError):
+        db.session.rollback()
+        reposted = g.current_user.reposted_reels.filter(Reel.id == reel.id).count() > 0
+        message = "Reel reposted." if reposted else "Reel removed from reposts."
 
     return jsonify(
         {
@@ -426,16 +539,29 @@ def toggle_reel_save(reel_id):
 
     existing = SavedPost.query.filter_by(user_id=g.current_user.id, reel_id=reel_id).first()
     if existing:
-        reel.saves_count = max((reel.saves_count or 0) - 1, 0)
-        db.session.delete(existing)
-        db.session.commit()
+        deleted = SavedPost.query.filter_by(user_id=g.current_user.id, reel_id=reel_id).delete()
+        if deleted:
+            Reel.query.filter_by(id=reel_id).update({
+                Reel.saves_count: case((Reel.saves_count > 0, Reel.saves_count - 1), else_=0)
+            })
+        try:
+            db.session.commit()
+        except (IntegrityError, StaleDataError):
+            db.session.rollback()
         return jsonify({"message": "Reel unsaved.", "saved": False})
     else:
         saved = SavedPost(user_id=g.current_user.id, reel_id=reel_id)
-        reel.saves_count += 1
+        Reel.query.filter_by(id=reel_id).update({
+            Reel.saves_count: Reel.saves_count + 1
+        })
         db.session.add(saved)
-        db.session.commit()
-        return jsonify({"message": "Reel saved.", "saved": True})
+        try:
+            db.session.commit()
+            return jsonify({"message": "Reel saved.", "saved": True})
+        except (IntegrityError, StaleDataError):
+            db.session.rollback()
+            is_saved = SavedPost.query.filter_by(user_id=g.current_user.id, reel_id=reel_id).first() is not None
+            return jsonify({"message": "Reel saved." if is_saved else "Reel unsaved.", "saved": is_saved})
 
 
 @reel_bp.get("/<int:reel_id>")
@@ -443,5 +569,7 @@ def toggle_reel_save(reel_id):
 def get_reel(reel_id):
     reel = db.session.get(Reel, reel_id)
     if not reel:
+        return jsonify({"message": "Reel not found."}), 404
+    if reel.is_archived and reel.user_id != g.current_user.id:
         return jsonify({"message": "Reel not found."}), 404
     return jsonify({"reel": reel.to_dict(current_user_id=g.current_user.id)})

@@ -7,9 +7,9 @@ const UnreadContext = createContext(null);
 
 export function UnreadProvider({ children }) {
   const { socket } = useSocket();
-  const { token } = useAuth();
+  const { token, user } = useAuth();
   const [totalUnread, setTotalUnread] = useState(0);
-  const [chatUnreads, setChatUnreads] = useState({}); // chat_id -> count
+  const [chatUnreads, setChatUnreads] = useState({}); // conversation_id -> count
 
   const fetchInitialUnread = useCallback(async () => {
     if (!token) {
@@ -19,23 +19,30 @@ export function UnreadProvider({ children }) {
     }
     try {
       const { data } = await chatApi.getConversations();
-      const users = data.users || [];
-      const sum = users.reduce((acc, u) => acc + (u.unread_count || 0), 0);
+      const conversations = Array.isArray(data?.conversations) ? data.conversations : [];
+      const sum = conversations.reduce((acc, conv) => acc + (Number(conv.unread_count) || 0), 0);
       setTotalUnread(sum);
-      
+
       const unreads = {};
-      users.forEach(u => {
-        if (u.unread_count > 0) {
-          unreads[`user_${u.id}`] = u.unread_count;
+      for (const conv of conversations) {
+        const count = Number(conv.unread_count) || 0;
+        if (count > 0) {
+          unreads[conv.id] = count;
+          if (conv.type === "direct") {
+            const peer = (conv.members || []).find((m) => String(m.user_id) !== String(user?.id));
+            if (peer?.user_id) unreads[`user_${peer.user_id}`] = count;
+          } else {
+            unreads[`group_${conv.id}`] = count;
+          }
         }
-      });
+      }
       setChatUnreads(unreads);
     } catch (err) {
       if (err.response?.status !== 401) {
         console.error("[Unread] Initial fetch failed", err);
       }
     }
-  }, [token]);
+  }, [token, user?.id]);
 
   useEffect(() => {
     fetchInitialUnread();
@@ -45,22 +52,23 @@ export function UnreadProvider({ children }) {
     if (!socket) return;
 
     const onUnreadUpdate = (data) => {
-      console.log("[Unread] Received update:", data);
-      if (data.total_unread !== undefined) {
+      if (typeof data?.total_unread === "number") {
         setTotalUnread(data.total_unread);
+      } else {
+        setTotalUnread((prev) => prev + 1);
       }
-      
-      if (data.sender_id || data.group_id) {
-        const id = data.group_id ? `group_${data.group_id}` : `user_${data.sender_id}`;
-        setChatUnreads(prev => ({
+
+      const key = data?.conversationId || (data?.group_id ? `group_${data.group_id}` : data?.sender_id ? `user_${data.sender_id}` : null);
+      if (key) {
+        setChatUnreads((prev) => ({
           ...prev,
-          [id]: (prev[id] || 0) + 1
+          [key]: (prev[key] || 0) + 1,
         }));
       }
+      fetchInitialUnread();
     };
 
-    const onMessagesRead = (data) => {
-      // Recalculate everything to stay in sync
+    const onMessagesRead = () => {
       fetchInitialUnread();
     };
 
@@ -77,7 +85,8 @@ export function UnreadProvider({ children }) {
     totalUnread,
     setTotalUnread,
     chatUnreads,
-    setChatUnreads
+    setChatUnreads,
+    refreshUnread: fetchInitialUnread,
   };
 
   return (

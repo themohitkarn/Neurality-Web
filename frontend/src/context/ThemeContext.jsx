@@ -9,48 +9,53 @@ const ACCENT_STORAGE_KEY = "accent_color";
 export const PREMIUM_THEMES = {
   default: {
     id: "default",
-    name: "Classic Neural",
-    gradient: "linear-gradient(135deg, #6366f1 0%, #a855f7 100%)",
-    accent: "#a855f7",
+    name: "Classic Indigo",
+    color: "bg-indigo-500",
+    gradient: "linear-gradient(135deg, #4f46e5 0%, #818cf8 100%)",
+    accent: "#818cf8",
     bubble: "bg-white/10",
     text: "text-white",
     glass: "backdrop-blur-xl bg-black/20"
   },
-  cyberpunk: {
-    id: "cyberpunk",
-    name: "Cyber Neon",
-    gradient: "linear-gradient(135deg, #ff00ff 0%, #00ffff 100%)",
-    accent: "#00ffff",
-    bubble: "bg-cyan-500/10 border border-cyan-500/20",
-    text: "text-cyan-400",
-    glass: "backdrop-blur-2xl bg-fuchsia-900/10"
-  },
-  deepsea: {
-    id: "deepsea",
-    name: "Deep Ocean",
-    gradient: "linear-gradient(135deg, #0f172a 0%, #334155 100%)",
-    accent: "#38bdf8",
-    bubble: "bg-sky-500/10 border border-sky-500/20",
-    text: "text-sky-300",
-    glass: "backdrop-blur-xl bg-slate-900/40"
+  matcha: {
+    id: "matcha",
+    name: "Matcha Green",
+    color: "bg-emerald-500",
+    gradient: "linear-gradient(135deg, #059669 0%, #6ee7b7 100%)",
+    accent: "#34d399",
+    bubble: "bg-emerald-500/10 border border-emerald-500/20",
+    text: "text-emerald-300",
+    glass: "backdrop-blur-xl bg-emerald-950/20"
   },
   lavender: {
     id: "lavender",
     name: "Ethereal Lavender",
+    color: "bg-purple-500",
     gradient: "linear-gradient(135deg, #d8b4fe 0%, #818cf8 100%)",
     accent: "#818cf8",
     bubble: "bg-indigo-500/10 border border-indigo-500/20",
     text: "text-indigo-200",
     glass: "backdrop-blur-xl bg-purple-900/20"
   },
-  monochrome: {
-    id: "monochrome",
-    name: "Noir",
-    gradient: "linear-gradient(135deg, #111111 0%, #333333 100%)",
-    accent: "#ffffff",
-    bubble: "bg-white/5 border border-white/10",
-    text: "text-white",
-    glass: "backdrop-blur-md bg-white/5"
+  sunset: {
+    id: "sunset",
+    name: "Sunset Orange",
+    color: "bg-orange-500",
+    gradient: "linear-gradient(135deg, #ea580c 0%, #fdba74 100%)",
+    accent: "#fb923c",
+    bubble: "bg-orange-500/10 border border-orange-500/20",
+    text: "text-orange-300",
+    glass: "backdrop-blur-xl bg-orange-950/20"
+  },
+  ocean: {
+    id: "ocean",
+    name: "Deep Ocean",
+    color: "bg-blue-600",
+    gradient: "linear-gradient(135deg, #0369a1 0%, #7dd3fc 100%)",
+    accent: "#38bdf8",
+    bubble: "bg-sky-500/10 border border-sky-500/20",
+    text: "text-sky-300",
+    glass: "backdrop-blur-xl bg-slate-900/40"
   }
 };
 

@@ -20,6 +20,7 @@ export default function BeatCreator({ isOpen, onClose, onPublished }) {
   const [error, setError] = useState("");
   const fileInputRef = useRef(null);
   const previewVideoRef = useRef(null);
+  const publishInFlightRef = useRef(false);
 
   const { isPlaybackEnabled, pausePlayback, resumePlayback } = useVideoPlayback();
 
@@ -60,7 +61,8 @@ export default function BeatCreator({ isOpen, onClose, onPublished }) {
   };
 
   const handlePublish = async () => {
-    if (!selectedVideo) return;
+    if (!selectedVideo || publishInFlightRef.current || uploading) return;
+    publishInFlightRef.current = true;
     setUploading(true);
     setUploadProgress(0);
     setError("");
@@ -87,6 +89,7 @@ export default function BeatCreator({ isOpen, onClose, onPublished }) {
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      publishInFlightRef.current = false;
       setUploading(false);
     }
   };

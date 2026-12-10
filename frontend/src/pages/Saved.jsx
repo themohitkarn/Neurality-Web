@@ -130,7 +130,7 @@ export default function Saved() {
                   {beats.map(beat => (
                     <Link
                       key={beat.id}
-                      to={`/beat`}
+                      to={`/beat?id=${encodeURIComponent(beat.id)}`}
                       className="relative aspect-[9/16] rounded-xl sm:rounded-2xl overflow-hidden group bg-[color:var(--surface)]"
                     >
                       <img src={beat.thumbnail_url || beat.video_url} alt="" className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-110" />

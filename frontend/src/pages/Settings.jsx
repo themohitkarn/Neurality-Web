@@ -4,13 +4,15 @@ import {
   BellRing, ShieldCheck, MoonStar, KeyRound, Smartphone, Sparkles, 
   ChevronRight, ArrowLeft, LogOut, Trash2, ShieldAlert, Check, 
   AlertCircle, Plus, X, EyeOff, LayoutList, CheckCircle2, MessageSquareText,
-  Volume2, HelpCircle, HardDrive, Languages, MonitorPlay, Eye, UserCheck
+  Volume2, HelpCircle, HardDrive, Languages, MonitorPlay, Eye, UserCheck,
+  Fingerprint, Lock
 } from "lucide-react";
 
 import Avatar from "../components/Avatar";
 import { useAuth } from "../context/AuthContext";
-import { useTheme } from "../context/ThemeContext";
-import { getErrorMessage, userApi, authApi, socialApi } from "../services/api";
+import { useTheme, PREMIUM_THEMES } from "../context/ThemeContext";
+import { getErrorMessage, userApi, authApi, socialApi, supportApi, appLockApi } from "../services/api";
+import { createPasskeyCredential, isWebAuthnSupported } from "../utils/webauthn";
 
 function ToggleRow({ label, description, checked, onChange }) {
   return (
@@ -98,22 +100,40 @@ export default function Settings() {
   
   const [sessions, setSessions] = useState([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+
+  // App Lock PIN & Passkey State
+  const [appLockStatus, setAppLockStatus] = useState(null);
+  const [appLockLoading, setAppLockLoading] = useState(false);
+  const [appLockBusy, setAppLockBusy] = useState(false);
+  const [newAppPin, setNewAppPin] = useState("");
+  const [confirmAppPin, setConfirmAppPin] = useState("");
+  const [pinPassword, setPinPassword] = useState("");
+  const [changeNewPin, setChangeNewPin] = useState("");
+  const [removePinPassword, setRemovePinPassword] = useState("");
+  const [passkeyDeviceName, setPasskeyDeviceName] = useState("");
   const [linkEmailInput, setLinkEmailInput] = useState("");
   const [linkPhoneInput, setLinkPhoneInput] = useState("");
+  const [linkEmailOtp, setLinkEmailOtp] = useState("");
+  const [linkPhoneOtp, setLinkPhoneOtp] = useState("");
+  const [linkChallengeSent, setLinkChallengeSent] = useState({ email: false, phone: false });
   const [isLinkingEmail, setIsLinkingEmail] = useState(false);
   const [isLinkingPhone, setIsLinkingPhone] = useState(false);
   
   const [blockedUsers, setBlockedUsers] = useState([]);
   const [loadingBlocked, setLoadingBlocked] = useState(false);
-  const [mutedUsersCount, setMutedUsersCount] = useState(0);
-  const [restrictedUsersCount, setRestrictedUsersCount] = useState(0);
+  const [mutedUsers, setMutedUsers] = useState([]);
+  const [restrictedUsers, setRestrictedUsers] = useState([]);
+  const [privacyListsLoading, setPrivacyListsLoading] = useState(false);
+  const [privacySearch, setPrivacySearch] = useState("");
+  const [privacySearchResults, setPrivacySearchResults] = useState([]);
+  const [privacySearchLoading, setPrivacySearchLoading] = useState(false);
   
   const [hiddenWordInput, setHiddenWordInput] = useState("");
   const [hiddenWords, setHiddenWords] = useState(
     JSON.parse(localStorage.getItem("hidden_words") || '["spam", "crypto", "scam", "ads"]')
   );
 
-  const [chatTheme, setChatTheme] = useState(localStorage.getItem("default_chat_theme") || "matcha");
+  const [chatTheme, setChatTheme] = useState(localStorage.getItem("default_chat_theme") || "default");
   const [disappearingTimer, setDisappearingTimer] = useState(
     parseInt(localStorage.getItem("default_disappearing_timer") || "0")
   );
@@ -173,7 +193,10 @@ export default function Settings() {
 
   // Support State
   const [supportMessage, setSupportMessage] = useState("");
+  const [supportSubject, setSupportSubject] = useState("Support request");
   const [submittingSupport, setSubmittingSupport] = useState(false);
+  const [supportTickets, setSupportTickets] = useState([]);
+  const [loadingSupportTickets, setLoadingSupportTickets] = useState(false);
 
   const [savingSettings, setSavingSettings] = useState(false);
   const [error, setError] = useState("");
@@ -186,8 +209,189 @@ export default function Settings() {
       if (data?.user) {
         setUser(data.user);
       }
+      setError("");
     } catch (err) {
-      console.error(`Failed to save preference ${key} to backend:`, err);
+      setError(getErrorMessage(err));
+    }
+  };
+
+  useEffect(() => {
+    if (activeCategory !== "account") return;
+    let active = true;
+    setAppLockLoading(true);
+    appLockApi
+      .getStatus()
+      .then(({ data }) => {
+        if (!active) return;
+        setAppLockStatus(data);
+        setSettingsForm((prev) => ({
+          ...prev,
+          biometric_lock_enabled: Boolean(data?.biometric_lock_enabled),
+        }));
+      })
+      .catch((err) => active && setError(getErrorMessage(err)))
+      .finally(() => active && setAppLockLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [activeCategory]);
+
+  const applyAppLockUpdate = (data) => {
+    if (data?.status) {
+      setAppLockStatus(data.status);
+      setSettingsForm((prev) => ({
+        ...prev,
+        biometric_lock_enabled: Boolean(data.status.biometric_lock_enabled),
+      }));
+    }
+    if (data?.user) {
+      setUser(data.user);
+    }
+  };
+
+  const handleToggleAppLock = async (nextVal) => {
+    if (appLockBusy) return;
+    if (nextVal && !appLockStatus?.has_pin && !(appLockStatus?.passkey_count > 0)) {
+      setError("Set an App Lock PIN or register a Passkey first before enabling App Lock.");
+      return;
+    }
+    setAppLockBusy(true);
+    setError("");
+    setSuccessMessage("");
+    try {
+      const { data } = await userApi.updateSettings({ biometric_lock_enabled: nextVal });
+      if (data?.user) setUser(data.user);
+      setSettingsForm((prev) => ({ ...prev, biometric_lock_enabled: nextVal }));
+      setAppLockStatus((prev) => (prev ? { ...prev, biometric_lock_enabled: nextVal } : prev));
+      setSuccessMessage(nextVal ? "App Lock enabled." : "App Lock disabled.");
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setAppLockBusy(false);
+    }
+  };
+
+  const handleSetAppPin = async (e) => {
+    e.preventDefault();
+    if (appLockBusy) return;
+    if (!/^\d{4,8}$/.test(newAppPin)) {
+      setError("PIN must be 4 to 8 numeric digits.");
+      return;
+    }
+    if (newAppPin !== confirmAppPin) {
+      setError("PINs do not match.");
+      return;
+    }
+    setAppLockBusy(true);
+    setError("");
+    setSuccessMessage("");
+    try {
+      const { data } = await appLockApi.setPin(newAppPin, true);
+      applyAppLockUpdate(data);
+      setNewAppPin("");
+      setConfirmAppPin("");
+      setSuccessMessage(data?.message || "App Lock PIN saved.");
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setAppLockBusy(false);
+    }
+  };
+
+  const handleChangeAppPin = async (e) => {
+    e.preventDefault();
+    if (appLockBusy) return;
+    if (!pinPassword) {
+      setError("Enter your account password to change the PIN.");
+      return;
+    }
+    if (!/^\d{4,8}$/.test(changeNewPin)) {
+      setError("New PIN must be 4 to 8 numeric digits.");
+      return;
+    }
+    setAppLockBusy(true);
+    setError("");
+    setSuccessMessage("");
+    try {
+      const { data } = await appLockApi.changePin(pinPassword, changeNewPin);
+      applyAppLockUpdate(data);
+      setPinPassword("");
+      setChangeNewPin("");
+      setSuccessMessage(data?.message || "App Lock PIN updated.");
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setAppLockBusy(false);
+    }
+  };
+
+  const handleRemoveAppPin = async (e) => {
+    e.preventDefault();
+    if (appLockBusy) return;
+    if (!removePinPassword) {
+      setError("Enter your account password to remove the PIN.");
+      return;
+    }
+    setAppLockBusy(true);
+    setError("");
+    setSuccessMessage("");
+    try {
+      const { data } = await appLockApi.removePin(removePinPassword);
+      applyAppLockUpdate(data);
+      setRemovePinPassword("");
+      setSuccessMessage(data?.message || "App Lock PIN removed.");
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setAppLockBusy(false);
+    }
+  };
+
+  const handleRegisterPasskey = async () => {
+    if (appLockBusy) return;
+    if (!isWebAuthnSupported()) {
+      setError("WebAuthn passkeys are not supported on this browser.");
+      return;
+    }
+    setAppLockBusy(true);
+    setError("");
+    setSuccessMessage("");
+    try {
+      const { data: optData } = await appLockApi.getRegistrationOptions();
+      const credential = await createPasskeyCredential(optData.options);
+      const { data } = await appLockApi.verifyRegistration(
+        optData.challenge_id,
+        credential,
+        passkeyDeviceName.trim() || "Passkey",
+        true
+      );
+      applyAppLockUpdate(data);
+      setPasskeyDeviceName("");
+      setSuccessMessage(data?.message || "Passkey registered.");
+    } catch (err) {
+      if (err?.name === "NotAllowedError" || err?.name === "AbortError") {
+        setError("Passkey registration was cancelled.");
+      } else {
+        setError(getErrorMessage(err) || err?.message || "Failed to register passkey.");
+      }
+    } finally {
+      setAppLockBusy(false);
+    }
+  };
+
+  const handleDeletePasskey = async (credId) => {
+    if (appLockBusy) return;
+    setAppLockBusy(true);
+    setError("");
+    setSuccessMessage("");
+    try {
+      const { data } = await appLockApi.deletePasskey(credId);
+      applyAppLockUpdate(data);
+      setSuccessMessage(data?.message || "Passkey removed.");
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setAppLockBusy(false);
     }
   };
 
@@ -221,6 +425,18 @@ export default function Settings() {
         if (settings.default_disappearing_timer !== undefined) setDisappearingTimer(parseInt(settings.default_disappearing_timer));
         if (settings.notif_sound) setNotifSound(settings.notif_sound);
         if (settings.notif_vibration !== undefined) setVibrationEnabled(settings.notif_vibration);
+        if (Array.isArray(settings.hidden_words)) {
+          setHiddenWords(settings.hidden_words);
+          localStorage.setItem("hidden_words", JSON.stringify(settings.hidden_words));
+        }
+
+        setDevicePermissions((prev) => ({
+          ...prev,
+          camera: settings.device_permission_camera ?? prev.camera,
+          mic: settings.device_permission_mic ?? prev.mic,
+          storage: settings.device_permission_storage ?? prev.storage,
+          location: settings.device_permission_location ?? prev.location,
+        }));
 
         setNotifPreferences({
           likes: settings.notif_likes ?? (localStorage.getItem("notif_likes") !== "false"),
@@ -286,6 +502,52 @@ export default function Settings() {
     }
   }, [activeCategory]);
 
+  useEffect(() => {
+    if (activeCategory !== "privacy") return;
+    let active = true;
+    setPrivacyListsLoading(true);
+    Promise.all([socialApi.listMuted(), socialApi.listRestricted()])
+      .then(([muted, restricted]) => {
+        if (!active) return;
+        setMutedUsers(muted.data.users || []);
+        setRestrictedUsers(restricted.data.users || []);
+      })
+      .catch((err) => active && setError(getErrorMessage(err)))
+      .finally(() => active && setPrivacyListsLoading(false));
+    return () => { active = false; };
+  }, [activeCategory]);
+
+  useEffect(() => {
+    if (activeCategory !== "privacy" || privacySearch.trim().length < 2) {
+      setPrivacySearchResults([]);
+      return undefined;
+    }
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      setPrivacySearchLoading(true);
+      try {
+        const { data } = await userApi.search(privacySearch.trim());
+        if (active) setPrivacySearchResults(data.users || []);
+      } catch (err) {
+        if (active) setError(getErrorMessage(err));
+      } finally {
+        if (active) setPrivacySearchLoading(false);
+      }
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [activeCategory, privacySearch]);
+
+  useEffect(() => {
+    if (activeCategory !== "support") return;
+    let active = true;
+    setLoadingSupportTickets(true);
+    supportApi.listTickets()
+      .then(({ data }) => active && setSupportTickets(data.tickets || []))
+      .catch((err) => active && setError(getErrorMessage(err)))
+      .finally(() => active && setLoadingSupportTickets(false));
+    return () => { active = false; };
+  }, [activeCategory]);
+
   // Load sessions when entering account category
   useEffect(() => {
     if (activeCategory === "account") {
@@ -341,11 +603,20 @@ export default function Settings() {
     setError("");
     setSuccessMessage("");
     try {
-      const { data } = await authApi.linkIdentifier({ type, value });
+      if (!linkChallengeSent[type]) {
+        await authApi.sendLinkIdentifierOtp({ type, value });
+        setLinkChallengeSent((state) => ({ ...state, [type]: true }));
+        setSuccessMessage(`We sent a verification code to that ${type}.`);
+        return;
+      }
+      const otp = type === "email" ? linkEmailOtp : linkPhoneOtp;
+      const { data: verified } = await authApi.verifyLinkIdentifierOtp({ type, value, otp });
+      const { data } = await authApi.linkIdentifier({ type, value, verification_id: verified.verification_id });
       setUser(data.user);
       setSuccessMessage(`Successfully linked ${type}.`);
-      if (type === "email") setLinkEmailInput("");
-      if (type === "phone") setLinkPhoneInput("");
+      if (type === "email") { setLinkEmailInput(""); setLinkEmailOtp(""); }
+      if (type === "phone") { setLinkPhoneInput(""); setLinkPhoneOtp(""); }
+      setLinkChallengeSent((state) => ({ ...state, [type]: false }));
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
@@ -448,6 +719,31 @@ export default function Settings() {
     }
   };
 
+  const refreshPrivacyLists = async () => {
+    const [muted, restricted] = await Promise.all([socialApi.listMuted(), socialApi.listRestricted()]);
+    setMutedUsers(muted.data.users || []);
+    setRestrictedUsers(restricted.data.users || []);
+  };
+
+  const handlePrivacyRelationship = async (kind, targetUserId, remove = false) => {
+    setError("");
+    setSuccessMessage("");
+    try {
+      if (kind === "muted") {
+        if (remove) await socialApi.unmute(targetUserId);
+        else await socialApi.mute(targetUserId);
+      } else if (remove) {
+        await socialApi.unrestrict(targetUserId);
+      } else {
+        await socialApi.restrict(targetUserId);
+      }
+      await refreshPrivacyLists();
+      setSuccessMessage(`Account ${remove ? "removed from" : "added to"} your ${kind} list.`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    }
+  };
+
   // Handle Hidden Words additions
   const handleAddHiddenWord = async (e) => {
     e.preventDefault();
@@ -510,15 +806,25 @@ export default function Settings() {
   };
 
   // Submit Support Handler
-  const handleSupportSubmit = (e) => {
+  const handleSupportSubmit = async (e) => {
     e.preventDefault();
-    if (!supportMessage.trim()) return;
+    if (supportMessage.trim().length < 10) {
+      setError("Please describe the issue in at least 10 characters.");
+      return;
+    }
     setSubmittingSupport(true);
-    setTimeout(() => {
-      setSuccessMessage("Support request registered! Ticket #N" + Math.floor(Math.random() * 90000 + 10000));
+    setError("");
+    setSuccessMessage("");
+    try {
+      const { data } = await supportApi.createTicket({ subject: supportSubject.trim(), message: supportMessage.trim() });
+      setSupportTickets((items) => [data.ticket, ...items]);
+      setSuccessMessage(`Support request submitted. Ticket #${data.ticket.id}.`);
       setSupportMessage("");
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
       setSubmittingSupport(false);
-    }, 1000);
+    }
   };
 
   return (
@@ -674,15 +980,16 @@ export default function Settings() {
                                   type="email"
                                   placeholder="Enter email"
                                   value={linkEmailInput}
-                                  onChange={(e) => setLinkEmailInput(e.target.value)}
+                                  onChange={(e) => { setLinkEmailInput(e.target.value); setLinkChallengeSent((state) => ({ ...state, email: false })); }}
                                   className="field !py-1 !px-3 text-xs"
                                 />
+                                {linkChallengeSent.email && <input type="text" inputMode="numeric" maxLength={6} placeholder="6-digit code" value={linkEmailOtp} onChange={(e) => setLinkEmailOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} className="field !py-1 !px-3 text-xs" aria-label="Email verification code" />}
                                 <button
                                   onClick={() => handleLinkIdentifier("email", linkEmailInput)}
-                                  disabled={isLinkingEmail}
+                                  disabled={isLinkingEmail || (linkChallengeSent.email && linkEmailOtp.length !== 6)}
                                   className="px-3 py-1.5 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-xs font-bold transition-all active:scale-95"
                                 >
-                                  {isLinkingEmail ? "Linking..." : "Link"}
+                                  {isLinkingEmail ? "Working…" : linkChallengeSent.email ? "Verify & link" : "Send code"}
                                 </button>
                               </div>
                             )}
@@ -709,15 +1016,16 @@ export default function Settings() {
                                   type="text"
                                   placeholder="e.g. +919999999999"
                                   value={linkPhoneInput}
-                                  onChange={(e) => setLinkPhoneInput(e.target.value)}
+                                  onChange={(e) => { setLinkPhoneInput(e.target.value); setLinkChallengeSent((state) => ({ ...state, phone: false })); }}
                                   className="field !py-1 !px-3 text-xs"
                                 />
+                                {linkChallengeSent.phone && <input type="text" inputMode="numeric" maxLength={6} placeholder="6-digit code" value={linkPhoneOtp} onChange={(e) => setLinkPhoneOtp(e.target.value.replace(/\D/g, "").slice(0, 6))} className="field !py-1 !px-3 text-xs" aria-label="Phone verification code" />}
                                 <button
                                   onClick={() => handleLinkIdentifier("phone", linkPhoneInput)}
-                                  disabled={isLinkingPhone}
+                                  disabled={isLinkingPhone || (linkChallengeSent.phone && linkPhoneOtp.length !== 6)}
                                   className="px-3 py-1.5 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-xs font-bold transition-all active:scale-95"
                                 >
-                                  {isLinkingPhone ? "Linking..." : "Link"}
+                                  {isLinkingPhone ? "Working…" : linkChallengeSent.phone ? "Verify & link" : "Send code"}
                                 </button>
                               </div>
                             )}
@@ -774,7 +1082,7 @@ export default function Settings() {
                         onChange={(e) => setPasswordForm((c) => ({ ...c, new_password: e.target.value }))}
                         className="field !bg-zinc-50 dark:!bg-zinc-900/50"
                         placeholder="New Password"
-                        minLength={6}
+                        minLength={12}
                         required
                       />
                       <input
@@ -783,7 +1091,7 @@ export default function Settings() {
                         onChange={(e) => setPasswordForm((c) => ({ ...c, confirm_password: e.target.value }))}
                         className="field !bg-zinc-50 dark:!bg-zinc-900/50"
                         placeholder="Confirm New Password"
-                        minLength={6}
+                        minLength={12}
                         required
                       />
                     </div>
@@ -791,6 +1099,237 @@ export default function Settings() {
                       {changingPassword ? "Updating..." : "Update Password"}
                     </button>
                   </form>
+                </div>
+
+                {/* App Lock (PIN & WebAuthn Passkeys) */}
+                <div className="space-y-3" data-testid="settings-app-lock-section">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-lg font-bold text-ink flex items-center gap-2">
+                      <Lock size={18} className="text-rose-500" />
+                      App Lock (PIN &amp; Passkeys)
+                    </h3>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                        settingsForm.biometric_lock_enabled &&
+                        (appLockStatus?.has_pin || appLockStatus?.passkey_count > 0)
+                          ? "bg-emerald-500/10 text-emerald-600"
+                          : "bg-zinc-500/10 text-[color:var(--text-muted)]"
+                      }`}
+                    >
+                      {settingsForm.biometric_lock_enabled &&
+                      (appLockStatus?.has_pin || appLockStatus?.passkey_count > 0)
+                        ? "Protected"
+                        : "Off"}
+                    </span>
+                  </div>
+
+                  <div className="panel soft-ring p-6 space-y-5">
+                    {appLockLoading ? (
+                      <p className="text-sm text-[color:var(--text-muted)] animate-pulse">
+                        Loading App Lock security status...
+                      </p>
+                    ) : (
+                      <>
+                        <ToggleRow
+                          label="Require App Lock on launch"
+                          description="Lock Neurality when opened until verified with your App PIN or registered Passkey."
+                          checked={settingsForm.biometric_lock_enabled}
+                          onChange={(e) => handleToggleAppLock(e.target.checked)}
+                        />
+
+                        {/* Server-side Argon2id PIN */}
+                        <div className="p-4 bg-zinc-50 dark:bg-zinc-900/50 rounded-2xl border border-[color:var(--border)] space-y-3">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <p className="text-sm font-bold text-ink">App Lock PIN</p>
+                              <p className="text-xs text-[color:var(--text-muted)]">
+                                {appLockStatus?.has_pin
+                                  ? "4–8 digit PIN active (Argon2id protected with lockout backoff)"
+                                  : "Set a 4–8 digit PIN to unlock Neurality without entering your full password."}
+                              </p>
+                            </div>
+                          </div>
+
+                          {!appLockStatus?.has_pin ? (
+                            <form onSubmit={handleSetAppPin} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={8}
+                                value={newAppPin}
+                                onChange={(e) => setNewAppPin(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                                className="field !bg-white dark:!bg-zinc-950/60 text-sm"
+                                placeholder="New PIN (4–8 digits)"
+                                aria-label="New App Lock PIN"
+                                data-testid="settings-new-pin-input"
+                                required
+                              />
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={8}
+                                value={confirmAppPin}
+                                onChange={(e) => setConfirmAppPin(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                                className="field !bg-white dark:!bg-zinc-950/60 text-sm"
+                                placeholder="Confirm PIN"
+                                aria-label="Confirm App Lock PIN"
+                                data-testid="settings-confirm-pin-input"
+                                required
+                              />
+                              <button
+                                type="submit"
+                                disabled={appLockBusy || newAppPin.length < 4 || confirmAppPin.length < 4}
+                                data-testid="settings-set-pin-btn"
+                                className="px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-xs font-bold transition-all active:scale-95 disabled:opacity-45"
+                              >
+                                {appLockBusy ? "Saving..." : "Set PIN"}
+                              </button>
+                            </form>
+                          ) : (
+                            <div className="space-y-4">
+                              <form onSubmit={handleChangeAppPin} className="grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
+                                <input
+                                  type="password"
+                                  value={pinPassword}
+                                  onChange={(e) => setPinPassword(e.target.value)}
+                                  className="field !bg-white dark:!bg-zinc-950/60 text-sm"
+                                  placeholder="Account password"
+                                  aria-label="Account password to change PIN"
+                                  data-testid="settings-change-pin-password"
+                                  required
+                                />
+                                <input
+                                  type="password"
+                                  inputMode="numeric"
+                                  maxLength={8}
+                                  value={changeNewPin}
+                                  onChange={(e) => setChangeNewPin(e.target.value.replace(/\D/g, "").slice(0, 8))}
+                                  className="field !bg-white dark:!bg-zinc-950/60 text-sm"
+                                  placeholder="New PIN (4–8 digits)"
+                                  aria-label="Updated App Lock PIN"
+                                  data-testid="settings-change-pin-new"
+                                  required
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={appLockBusy || !pinPassword || changeNewPin.length < 4}
+                                  data-testid="settings-change-pin-btn"
+                                  className="px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-xs font-bold transition-all active:scale-95 disabled:opacity-45"
+                                >
+                                  Change PIN
+                                </button>
+                              </form>
+
+                              <form
+                                onSubmit={handleRemoveAppPin}
+                                className="flex flex-col sm:flex-row gap-3 pt-3 border-t border-[color:var(--border)]"
+                              >
+                                <input
+                                  type="password"
+                                  value={removePinPassword}
+                                  onChange={(e) => setRemovePinPassword(e.target.value)}
+                                  className="field !bg-white dark:!bg-zinc-950/60 text-sm flex-1"
+                                  placeholder="Account password to remove PIN"
+                                  aria-label="Account password to remove PIN"
+                                  data-testid="settings-remove-pin-password"
+                                  required
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={appLockBusy || !removePinPassword}
+                                  data-testid="settings-remove-pin-btn"
+                                  className="px-4 py-2.5 rounded-xl bg-red-50 dark:bg-red-500/10 text-red-500 text-xs font-bold transition-all hover:bg-red-100/60 active:scale-95 disabled:opacity-45"
+                                >
+                                  Remove PIN
+                                </button>
+                              </form>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* WebAuthn Passkeys */}
+                        <div className="p-4 bg-zinc-50 dark:bg-zinc-900/50 rounded-2xl border border-[color:var(--border)] space-y-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <p className="text-sm font-bold text-ink flex items-center gap-1.5">
+                                <Fingerprint size={15} className="text-rose-500" />
+                                Device Passkeys (WebAuthn)
+                              </p>
+                              <p className="text-xs text-[color:var(--text-muted)]">
+                                Register Touch ID, Face ID, Windows Hello, or a hardware security key.
+                              </p>
+                            </div>
+                            <span className="text-[11px] font-bold text-[color:var(--text-muted)]">
+                              {appLockStatus?.passkey_count || 0} registered
+                            </span>
+                          </div>
+
+                          <div className="flex flex-col sm:flex-row gap-2.5">
+                            <input
+                              type="text"
+                              maxLength={120}
+                              value={passkeyDeviceName}
+                              onChange={(e) => setPasskeyDeviceName(e.target.value)}
+                              className="field !bg-white dark:!bg-zinc-950/60 text-sm flex-1"
+                              placeholder="Passkey label (e.g. MacBook Touch ID)"
+                              aria-label="Passkey device name"
+                              data-testid="settings-passkey-name"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleRegisterPasskey}
+                              disabled={appLockBusy || !isWebAuthnSupported() || appLockStatus?.webauthn_configured === false}
+                              data-testid="settings-add-passkey-btn"
+                              className="px-4 py-2.5 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 text-xs font-bold flex items-center justify-center gap-1.5 transition-all active:scale-95 disabled:opacity-45"
+                            >
+                              <Plus size={14} />
+                              <span>{appLockBusy ? "Working..." : "Register Passkey"}</span>
+                            </button>
+                          </div>
+
+                          {!isWebAuthnSupported() && (
+                            <p className="text-[11px] text-amber-500">
+                              WebAuthn passkeys are not available in this browser context.
+                            </p>
+                          )}
+
+                          {Array.isArray(appLockStatus?.passkeys) && appLockStatus.passkeys.length > 0 && (
+                            <div className="space-y-2 pt-2">
+                              {appLockStatus.passkeys.map((pk) => (
+                                <div
+                                  key={pk.id}
+                                  className="flex items-center justify-between gap-3 p-3 rounded-xl bg-white dark:bg-zinc-950/50 border border-[color:var(--border)]"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold text-ink truncate">
+                                      {pk.device_name || "Passkey"}
+                                      {pk.backed_up && (
+                                        <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 text-[9px] font-bold uppercase">
+                                          Synced
+                                        </span>
+                                      )}
+                                    </p>
+                                    <p className="text-[10px] text-zinc-400">
+                                      Added {pk.created_at ? new Date(pk.created_at).toLocaleDateString() : "recently"}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeletePasskey(pk.id)}
+                                    disabled={appLockBusy}
+                                    data-testid={`settings-delete-passkey-${pk.id}`}
+                                    className="px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-500/10 text-red-500 text-xs font-bold transition-all hover:bg-red-100/60 active:scale-95 disabled:opacity-45"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {/* Login Sessions */}
@@ -1037,30 +1576,49 @@ export default function Settings() {
                     <div className="panel p-5 space-y-4">
                       <p className="font-bold text-sm text-ink flex items-center justify-between">
                         <span>Muted & Restricted</span>
-                        <span className="px-2 py-0.5 rounded-md bg-[color:var(--accent-soft)] text-[10px] text-[color:var(--accent)] font-bold">Labs</span>
+                        <span className="text-xs text-[color:var(--text-muted)]">{mutedUsers.length} muted · {restrictedUsers.length} restricted</span>
                       </p>
-                      <div className="space-y-2.5">
-                        <div className="p-3 bg-zinc-50 dark:bg-zinc-900/50 rounded-xl border border-[color:var(--border)] flex items-center justify-between">
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink">Muted Accounts</p>
-                            <p className="text-[10px] text-[color:var(--text-muted)]">Hide stories and drops from timeline</p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="px-2 py-0.5 bg-zinc-100 dark:bg-zinc-800 text-[10px] text-zinc-500 font-semibold rounded">{mutedUsersCount} accounts</span>
-                            <button onClick={() => setMutedUsersCount(prev => prev + 1)} className="p-1 text-xs bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 rounded">+</button>
-                          </div>
+                      <p className="text-xs text-[color:var(--text-muted)]">Muted accounts are hidden from your feed, stories and notifications. Restricted accounts’ comments stay visible to you and them.</p>
+                      <input
+                        value={privacySearch}
+                        onChange={(event) => setPrivacySearch(event.target.value)}
+                        className="field !bg-zinc-50 dark:!bg-zinc-900/50"
+                        placeholder="Find an account by username"
+                        aria-label="Find an account to mute or restrict"
+                      />
+                      {privacySearchLoading && <p className="text-xs text-[color:var(--text-muted)]">Searching…</p>}
+                      {privacySearchResults.length > 0 && (
+                        <div className="space-y-2">
+                          {privacySearchResults.map((person) => {
+                            const isMuted = mutedUsers.some((item) => item.id === person.id);
+                            const isRestricted = restrictedUsers.some((item) => item.id === person.id);
+                            return (
+                              <div key={person.id} className="flex items-center justify-between gap-3 rounded-xl border border-[color:var(--border)] p-2">
+                                <div className="flex min-w-0 items-center gap-2"><Avatar src={person.profile_pic} name={person.username} size="sm" /><span className="truncate text-xs font-semibold">@{person.username}</span></div>
+                                <div className="flex shrink-0 gap-2">
+                                  <button onClick={() => handlePrivacyRelationship("muted", person.id, isMuted)} className="rounded-lg border border-[color:var(--border)] px-2 py-1 text-[10px] font-semibold">{isMuted ? "Unmute" : "Mute"}</button>
+                                  <button onClick={() => handlePrivacyRelationship("restricted", person.id, isRestricted)} className="rounded-lg border border-[color:var(--border)] px-2 py-1 text-[10px] font-semibold">{isRestricted ? "Unrestrict" : "Restrict"}</button>
+                                </div>
+                              </div>
+                            );
+                          })}
                         </div>
-                        <div className="p-3 bg-zinc-50 dark:bg-zinc-900/50 rounded-xl border border-[color:var(--border)] flex items-center justify-between">
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-ink">Restricted Accounts</p>
-                            <p className="text-[10px] text-[color:var(--text-muted)]">Hide comments and message requests</p>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="px-2 py-0.5 bg-zinc-100 dark:bg-zinc-800 text-[10px] text-zinc-500 font-semibold rounded">{restrictedUsersCount} accounts</span>
-                            <button onClick={() => setRestrictedUsersCount(prev => prev + 1)} className="p-1 text-xs bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 rounded">+</button>
-                          </div>
+                      )}
+                      {privacyListsLoading ? <p className="text-xs text-[color:var(--text-muted)]">Loading privacy lists…</p> : (
+                        <div className="grid gap-4 sm:grid-cols-2">
+                          {[{ label: "Muted Accounts", items: mutedUsers, kind: "muted" }, { label: "Restricted Accounts", items: restrictedUsers, kind: "restricted" }].map((list) => (
+                            <div key={list.kind} className="space-y-2">
+                              <h4 className="text-xs font-bold text-ink">{list.label} ({list.items.length})</h4>
+                              {list.items.length === 0 ? <p className="text-xs text-[color:var(--text-muted)]">No accounts here yet.</p> : list.items.map((item) => (
+                                <div key={item.id} className="flex items-center justify-between gap-2 rounded-xl border border-[color:var(--border)] bg-zinc-50 p-2 dark:bg-zinc-900/50">
+                                  <div className="flex min-w-0 items-center gap-2"><Avatar src={item.profile_pic} name={item.username} size="sm" /><span className="truncate text-xs font-semibold">@{item.username}</span></div>
+                                  <button onClick={() => handlePrivacyRelationship(list.kind, item.id, true)} className="text-xs font-semibold text-red-500">Remove</button>
+                                </div>
+                              ))}
+                            </div>
+                          ))}
                         </div>
-                      </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1121,16 +1679,8 @@ export default function Settings() {
                     <p className="text-xs text-[color:var(--text-muted)] mb-4 leading-relaxed">
                       Set a preferred default theme for all newly created 1:1 and group conversation bubbles.
                     </p>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                      {[
-                        { id: "default", label: "Classic Indigo", color: "bg-indigo-500" },
-                        { id: "matcha", label: "Matcha Green", color: "bg-emerald-500" },
-                        { id: "lavender", label: "Lavender Purple", color: "bg-purple-500" },
-                        { id: "cyber", label: "Cyber Neon", color: "bg-pink-500" },
-                        { id: "sunset", label: "Sunset Orange", color: "bg-orange-500" },
-                        { id: "ocean", label: "Deep Ocean", color: "bg-blue-600" },
-                        { id: "bubblegum", label: "Bubblegum Pink", color: "bg-rose-400" },
-                      ].map((theme) => {
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                      {Object.values(PREMIUM_THEMES).map((theme) => {
                         const active = chatTheme === theme.id;
                         return (
                           <button
@@ -1142,10 +1692,10 @@ export default function Settings() {
                                 : "border-[color:var(--border)] hover:border-zinc-300 dark:hover:border-zinc-700 bg-zinc-50 dark:bg-zinc-900/50"
                             }`}
                           >
-                            <div className={`w-8 h-8 rounded-full ${theme.color} shadow-md mb-2 relative flex items-center justify-center`}>
+                            <div className={`w-8 h-8 rounded-full ${theme.color || "bg-indigo-500"} shadow-md mb-2 relative flex items-center justify-center`}>
                               {active && <CheckCircle2 size={16} className="text-white fill-emerald-500" />}
                             </div>
-                            <span className="text-[10px] font-bold text-ink">{theme.label}</span>
+                            <span className="text-[10px] font-bold text-ink">{theme.name}</span>
                           </button>
                         );
                       })}
@@ -1167,9 +1717,9 @@ export default function Settings() {
                       {[
                         { seconds: 0, label: "Off" },
                         { seconds: 60, label: "1 Minute" },
-                        { seconds: 300, label: "5 Minutes" },
                         { seconds: 3600, label: "1 Hour" },
                         { seconds: 86400, label: "24 Hours" },
+                        { seconds: 604800, label: "7 Days" },
                       ].map((opt) => {
                         const active = disappearingTimer === opt.seconds;
                         return (
@@ -1933,12 +2483,12 @@ export default function Settings() {
                   </h3>
                   <div className="panel soft-ring p-6 space-y-4">
                     <div className="grid gap-4 sm:grid-cols-2">
-                      <a href="https://neurality.dev/help" target="_blank" rel="noreferrer" className="p-4 bg-zinc-50 dark:bg-zinc-900/50 rounded-2xl border border-[color:var(--border)] block hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
+                      <a href="https://www.neurality.online/help" target="_blank" rel="noreferrer" className="p-4 bg-zinc-50 dark:bg-zinc-900/50 rounded-2xl border border-[color:var(--border)] block hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
                         <p className="text-xs font-bold text-ink">Ecosystem Knowledge Hub</p>
                         <p className="text-[10px] text-zinc-400 mt-1">Read guides, tutorials, and privacy compliance forms.</p>
                       </a>
 
-                      <a href="https://neurality.dev/privacy" target="_blank" rel="noreferrer" className="p-4 bg-zinc-50 dark:bg-zinc-900/50 rounded-2xl border border-[color:var(--border)] block hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
+                      <a href="https://www.neurality.online/privacy" target="_blank" rel="noreferrer" className="p-4 bg-zinc-50 dark:bg-zinc-900/50 rounded-2xl border border-[color:var(--border)] block hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors">
                         <p className="text-xs font-bold text-ink">Ecosystem Privacy Center</p>
                         <p className="text-[10px] text-zinc-400 mt-1">Manage your active social signals, cookies and metadata rights.</p>
                       </a>
@@ -1954,14 +2504,26 @@ export default function Settings() {
                   </h3>
                   <form onSubmit={handleSupportSubmit} className="panel soft-ring p-6 space-y-4">
                     <p className="text-xs text-[color:var(--text-muted)] leading-relaxed">
-                      Facing chat disconnects, display issues, or setting errors? Write a short report, and our diagnostic bot will review it instantly.
+                      Tell us what happened. Your request will be added to your ticket history and sent to the support team.
                     </p>
+
+                    <input
+                      value={supportSubject}
+                      onChange={(e) => setSupportSubject(e.target.value)}
+                      className="field !bg-zinc-50 dark:!bg-zinc-900/50"
+                      placeholder="Subject"
+                      maxLength={160}
+                      required
+                      aria-label="Support request subject"
+                    />
                     
                     <textarea
                       value={supportMessage}
                       onChange={(e) => setSupportMessage(e.target.value)}
-                      className="field min-h-[120px] py-3.5 !bg-zinc-50 dark:!bg-zinc-900/50 resize-none text-xs"
+                      className="field min-h-[120px] py-3.5 !bg-zinc-50 dark:!bg-zinc-900/50 resize-none text-sm"
                       placeholder="Describe the issue you're experiencing (e.g. settings page not saving, websocket lagging...)"
+                      minLength={10}
+                      maxLength={4000}
                       required
                     />
 
@@ -1970,9 +2532,18 @@ export default function Settings() {
                       disabled={submittingSupport}
                       className="px-6 py-3 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-bold text-xs shadow-md transition-all active:scale-95 flex items-center justify-center gap-2"
                     >
-                      {submittingSupport ? "Submitting Ticket..." : "File Diagnostic Ticket"}
+                      {submittingSupport ? "Submitting…" : "Submit support request"}
                     </button>
                   </form>
+                  <div className="panel p-5 space-y-3">
+                    <h4 className="text-sm font-bold text-ink">Your recent tickets</h4>
+                    {loadingSupportTickets ? <p className="text-xs text-[color:var(--text-muted)]">Loading tickets…</p> : supportTickets.length === 0 ? <p className="text-xs text-[color:var(--text-muted)]">No support tickets yet.</p> : supportTickets.map((ticket) => (
+                      <div key={ticket.id} className="flex items-center justify-between gap-3 border-b border-[color:var(--border)] pb-2 text-xs last:border-0">
+                        <span className="min-w-0 truncate font-medium">#{ticket.id} · {ticket.subject}</span>
+                        <span className="shrink-0 rounded-full bg-[color:var(--accent-soft)] px-2 py-1 font-semibold capitalize text-[color:var(--accent)]">{ticket.status}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}

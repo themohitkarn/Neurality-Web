@@ -1,4 +1,6 @@
 from flask import Blueprint, g, jsonify, request
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from extensions import db, limiter
 from models.user import User
@@ -8,6 +10,7 @@ from utils.follow_rules import (
     create_or_refresh_follow_request,
     follow_user,
     get_follow_access_state,
+    get_follow_request_record,
     list_follow_requests_for_user,
     respond_to_follow_request,
     unfollow_user,
@@ -34,18 +37,22 @@ def create_follow_request():
 
     try:
         follow_request, created = create_or_refresh_follow_request(g.current_user, receiver)
+        if created:
+            db.session.add(follow_request)
+        db.session.commit()
     except ValueError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 400
-
-    if created:
-        db.session.add(follow_request)
-    db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        follow_request = get_follow_request_record(g.current_user.id, receiver.id)
+        created = False
 
     return (
         jsonify(
             {
-                "message": "Follow request sent." if created else "Follow request sent again.",
-                "request": follow_request.to_dict(current_user_id=g.current_user.id),
+                "message": "Follow request sent." if created else "Follow request already sent.",
+                "request": follow_request.to_dict(current_user_id=g.current_user.id) if follow_request else None,
                 "followers_count": receiver.followers.count(),
             }
         ),
@@ -76,13 +83,23 @@ def _handle_follow_request_response(action):
         follow_request = respond_to_follow_request(g.current_user, request_id, action)
         db.session.commit()
     except ValueError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 400
     except LookupError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 404
     except PermissionError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 403
     except RuntimeError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 400
+    except IntegrityError:
+        db.session.rollback()
+        from models.follow_request import FollowRequest
+        follow_request = db.session.get(FollowRequest, request_id)
+        if not follow_request:
+            return jsonify({"message": "Follow request not found."}), 404
 
     return jsonify(
         {
@@ -162,7 +179,17 @@ def follow_user_route(user_id):
             )
         db.session.commit()
     except ValueError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 400
+    except IntegrityError:
+        db.session.rollback()
+        is_following = g.current_user.following.filter(User.id == target_user.id).count() > 0
+        req = get_follow_request_record(g.current_user.id, target_user.id)
+        result = {
+            "message": "You are already following this user." if is_following else "Follow request already sent.",
+            "following": is_following,
+            "follow_requested": bool(req and req.status == "pending"),
+        }
 
     return jsonify(_follow_state_payload(target_user, result))
 
@@ -175,8 +202,16 @@ def unfollow_user_route(user_id):
     if error_response:
         return error_response
 
-    result = unfollow_user(g.current_user, target_user)
-    db.session.commit()
+    try:
+        result = unfollow_user(g.current_user, target_user)
+        db.session.commit()
+    except (IntegrityError, StaleDataError):
+        db.session.rollback()
+        result = {
+            "message": "User unfollowed.",
+            "following": g.current_user.following.filter(User.id == target_user.id).count() > 0,
+            "follow_requested": False,
+        }
     return jsonify(_follow_state_payload(target_user, result))
 
 

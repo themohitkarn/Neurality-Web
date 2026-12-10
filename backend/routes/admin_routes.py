@@ -109,21 +109,42 @@ def toggle_verify(user_id):
 @admin_bp.post("/users/<int:user_id>/ban")
 @admin_required
 def ban_user(user_id):
-    """Soft-ban: set account_type to 'banned'."""
+    """Soft-ban: set account_type to 'banned' and revoke active sessions/tokens."""
+    from models.device_session import DeviceSession
+    from utils.redis_service import RedisService
+
     user = db.session.get(User, user_id)
     if not user:
         return jsonify({"message": "User not found."}), 404
     if user.id == g.current_user.id:
         return jsonify({"message": "You cannot ban yourself."}), 400
 
+    revoked_sessions = []
     if user.account_type == "banned":
         user.account_type = "personal"
         action = "unbanned"
     else:
         user.account_type = "banned"
+        user.token_version = (getattr(user, "token_version", 1) or 1) + 1
+        sessions = DeviceSession.query.filter_by(user_id=user.id).all()
+        for sess in sessions:
+            if sess.refresh_token:
+                revoked_sessions.append((sess.id, sess.refresh_token))
+            db.session.delete(sess)
         action = "banned"
 
     db.session.commit()
+
+    for session_id, refresh_hash in revoked_sessions:
+        try:
+            RedisService.set(
+                f"neurality:revoked_refresh_token:{refresh_hash}",
+                {"user_id": user.id, "session_id": session_id},
+                ttl=86400,
+            )
+        except Exception:
+            pass
+
     return jsonify({"message": f"User {user.username} {action}.", "account_type": user.account_type})
 
 
@@ -174,6 +195,9 @@ def list_reports():
     })
 
 
+ALLOWED_REPORT_ACTIONS = {"resolved", "dismissed", "reviewed"}
+
+
 @admin_bp.post("/reports/<int:report_id>/resolve")
 @admin_required
 def resolve_report(report_id):
@@ -184,7 +208,9 @@ def resolve_report(report_id):
         return jsonify({"message": "Report not found."}), 404
 
     data = request.get_json(silent=True) or {}
-    action = data.get("action", "resolved")  # resolved or dismissed
+    action = (data.get("action") or "resolved").strip().lower()
+    if action not in ALLOWED_REPORT_ACTIONS:
+        return jsonify({"message": "action must be one of: resolved, dismissed, reviewed."}), 400
 
     report.status = action
     report.reviewed_by = g.current_user.id

@@ -2,7 +2,11 @@ import { Server } from "socket.io";
 import { AuthenticatedSocket } from "../middlewares/auth";
 import redis from "../utils/redis";
 
-export const registerCallHandler = (io: Server, socket: AuthenticatedSocket) => {
+export const registerCallHandler = (
+  io: Server,
+  socket: AuthenticatedSocket,
+  redisClient: { set: (...args: any[]) => any; del: (...keys: string[]) => any } = redis
+) => {
   const userId = socket.user?.id;
   if (!userId) return;
 
@@ -11,7 +15,7 @@ export const registerCallHandler = (io: Server, socket: AuthenticatedSocket) => 
     try {
       const sessionId = `rtc:${userId}:${data.receiverId}`;
       // Store session state in Redis for recovery/tracking
-      await redis.set(sessionId, JSON.stringify({ 
+      await redisClient.set(sessionId, JSON.stringify({ 
         callerId: userId, 
         receiverId: data.receiverId,
         type: data.type,
@@ -46,10 +50,20 @@ export const registerCallHandler = (io: Server, socket: AuthenticatedSocket) => 
     });
   });
 
-  // 4. Reject/End Call
+  // 4. Reject / End Call
+  socket.on("call:reject", async (data: { to: number }) => {
+    try {
+      if (!Number.isSafeInteger(data?.to) || data.to <= 0) return;
+      await redisClient.del(`rtc:${userId}:${data.to}`, `rtc:${data.to}:${userId}`);
+      io.to(`user:${data.to}`).emit("call:rejected", { from: userId });
+    } catch (err) {
+      console.error("Call reject error:", err);
+    }
+  });
+
   socket.on("call:end", async (data: { to: number }) => {
     try {
-      await redis.del(`rtc:${userId}:${data.to}`, `rtc:${data.to}:${userId}`);
+      await redisClient.del(`rtc:${userId}:${data.to}`, `rtc:${data.to}:${userId}`);
       io.to(`user:${data.to}`).emit("call:ended", { from: userId });
     } catch (err) {
       console.error("Call end error:", err);

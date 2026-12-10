@@ -1,21 +1,24 @@
-from pathlib import Path
-from urllib.parse import unquote
 from datetime import datetime
-from urllib.parse import urlsplit
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-from flask import Blueprint, abort, current_app, request, send_file
+from flask import Blueprint, Response, abort, current_app, request, send_file
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlalchemy import and_, or_
 from werkzeug.utils import safe_join
 
 from extensions import db
+from models.media_asset import MediaAsset
 from models.post import Post
 from models.reel import Reel
 from models.social import BlockedUser, CloseFriend, PostImage, StoryHighlight
 from models.story import Story
 from models.user import User
-from models.media_asset import MediaAsset
-
+from utils.media_storage import (
+    MediaStorageError,
+    generate_authenticated_signed_url,
+    parse_cld_auth_ref,
+)
 
 media_bp = Blueprint("media", __name__)
 
@@ -27,12 +30,15 @@ def _signer():
 def _blocked(owner_id, viewer_id):
     if not viewer_id or owner_id == viewer_id:
         return False
-    return BlockedUser.query.filter(
-        or_(
-            and_(BlockedUser.blocker_id == owner_id, BlockedUser.blocked_id == viewer_id),
-            and_(BlockedUser.blocker_id == viewer_id, BlockedUser.blocked_id == owner_id),
-        )
-    ).first() is not None
+    return (
+        BlockedUser.query.filter(
+            or_(
+                and_(BlockedUser.blocker_id == owner_id, BlockedUser.blocked_id == viewer_id),
+                and_(BlockedUser.blocker_id == viewer_id, BlockedUser.blocked_id == owner_id),
+            )
+        ).first()
+        is not None
+    )
 
 
 def _profile_visible(owner, viewer_id):
@@ -61,7 +67,14 @@ def _asset_owner(media_key):
         return highlight.user, "highlight", highlight
 
     video_key = media_key.removeprefix("videos/")
-    reel = Reel.query.filter(or_(Reel.video_path == video_key, Reel.thumbnail_path == video_key)).first()
+    reel = Reel.query.filter(
+        or_(
+            Reel.video_path == media_key,
+            Reel.thumbnail_path == media_key,
+            Reel.video_path == video_key,
+            Reel.thumbnail_path == video_key,
+        )
+    ).first()
     if reel:
         return reel.author, "reel", reel
 
@@ -72,37 +85,41 @@ def _asset_owner(media_key):
     return None, None, None
 
 
-@media_bp.get("/remote")
-def serve_remote_media():
-    remote_url = request.args.get("url", "")
-    parsed = urlsplit(remote_url)
-    token = request.args.get("token", "")
-    try:
-        payload = _signer().loads(token, max_age=current_app.config.get("MEDIA_URL_MAX_AGE_SECONDS", 300))
-    except (BadSignature, SignatureExpired):
-        abort(403)
-    if parsed.scheme != "https" or parsed.hostname != "res.cloudinary.com" or payload.get("key") != remote_url:
-        abort(403)
-    owner, kind, resource = _asset_owner(remote_url)
-    if not _allowed(owner, kind, resource, payload.get("viewer_id")):
-        abort(403)
+def _is_private_cache(owner, kind):
+    return (
+        kind == "dm"
+        or kind == "upload"
+        or owner.is_private
+        or (kind == "story" and (owner.story_privacy or "everyone") != "everyone")
+        or kind == "story"
+    )
 
+
+def _apply_media_headers(response, owner, kind):
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    if _is_private_cache(owner, kind):
+        response.headers["Cache-Control"] = "private, no-store, max-age=0"
+    else:
+        response.headers["Cache-Control"] = "public, max-age=300, s-maxage=300, stale-while-revalidate=60"
+    return response
+
+
+def _stream_remote_url(signed_url, owner, kind):
     import requests
+
     try:
-        upstream = requests.get(remote_url, stream=True, timeout=(3, 20), allow_redirects=False)
+        upstream = requests.get(signed_url, stream=True, timeout=(3, 20), allow_redirects=False)
     except requests.RequestException:
         abort(502)
     if upstream.status_code != 200:
         upstream.close()
         abort(404)
-    response = Response(upstream.iter_content(64 * 1024), content_type=upstream.headers.get("Content-Type", "application/octet-stream"))
+    response = Response(
+        upstream.iter_content(64 * 1024),
+        content_type=upstream.headers.get("Content-Type", "application/octet-stream"),
+    )
     response.call_on_close(upstream.close)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    if kind == "dm" or owner.is_private or kind == "story" and (owner.story_privacy or "everyone") != "everyone":
-        response.headers["Cache-Control"] = "private, no-store, max-age=0"
-    else:
-        response.headers["Cache-Control"] = "public, max-age=300, s-maxage=300, stale-while-revalidate=60"
-    return response
+    return _apply_media_headers(response, owner, kind)
 
 
 def _allowed(owner, kind, resource, viewer_id, viewer_ids=None):
@@ -140,7 +157,7 @@ def _resolve_file(media_key):
         return None
     if media_key.startswith("videos/"):
         root = Path(current_app.config["VIDEO_FOLDER"]).resolve()
-        relative = media_key[len("videos/"):]
+        relative = media_key[len("videos/") :]
     else:
         root = Path(current_app.config["UPLOAD_FOLDER"]).resolve()
         relative = media_key
@@ -153,6 +170,32 @@ def _resolve_file(media_key):
     except ValueError:
         return None
     return path if path.is_file() else None
+
+
+@media_bp.get("/remote")
+def serve_remote_media():
+    remote_url = request.args.get("url", "")
+    parsed = urlsplit(remote_url)
+    token = request.args.get("token", "")
+    try:
+        payload = _signer().loads(token, max_age=current_app.config.get("MEDIA_URL_MAX_AGE_SECONDS", 300))
+    except (BadSignature, SignatureExpired):
+        abort(403)
+    if parsed.scheme != "https" or parsed.hostname != "res.cloudinary.com" or payload.get("key") != remote_url:
+        abort(403)
+
+    owner, kind, resource = _asset_owner(remote_url)
+    if not _allowed(owner, kind, resource, payload.get("viewer_id"), payload.get("viewer_ids")):
+        abort(403)
+
+    target_url = remote_url
+    if "/authenticated/" in parsed.path:
+        try:
+            target_url = generate_authenticated_signed_url(remote_url)
+        except MediaStorageError:
+            abort(503)
+
+    return _stream_remote_url(target_url, owner, kind)
 
 
 @media_bp.get("/<path:media_key>")
@@ -176,14 +219,17 @@ def serve_media(media_key):
     owner, kind, resource = _asset_owner(media_key)
     if not _allowed(owner, kind, resource, viewer_id, viewer_ids):
         abort(403)
+
+    if parse_cld_auth_ref(media_key):
+        try:
+            signed_url = generate_authenticated_signed_url(media_key)
+        except MediaStorageError:
+            abort(503)
+        return _stream_remote_url(signed_url, owner, kind)
+
     file_path = _resolve_file(media_key)
     if not file_path:
         abort(404)
 
     response = send_file(file_path, conditional=True, etag=True, max_age=300)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    if kind == "dm" or owner.is_private or kind == "story" and (owner.story_privacy or "everyone") != "everyone":
-        response.headers["Cache-Control"] = "private, no-store, max-age=0"
-    else:
-        response.headers["Cache-Control"] = "public, max-age=300, s-maxage=300, stale-while-revalidate=60"
-    return response
+    return _apply_media_headers(response, owner, kind)

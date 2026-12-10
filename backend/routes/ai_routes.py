@@ -1,8 +1,9 @@
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 
+from extensions import limiter
 from utils.ai_caption_service import CaptionGenerationError, generate_caption_suggestions
 from utils.image_handler import allowed_file
-from utils.jwt_helper import token_required
+from utils.jwt_helper import internal_api_required, token_required
 
 
 ai_bp = Blueprint("ai", __name__)
@@ -13,6 +14,7 @@ def _get_payload():
 
 
 @ai_bp.post("/caption")
+@limiter.limit("15 per minute")
 @token_required
 def generate_caption():
     payload = _get_payload()
@@ -34,6 +36,7 @@ def generate_caption():
 
 
 @ai_bp.post("/edit-suggestions")
+@limiter.limit("15 per minute")
 @token_required
 def get_edit_suggestions():
     image = request.files.get("image")
@@ -45,8 +48,11 @@ def get_edit_suggestions():
         from utils.ai_caption_service import generate_image_edit_advice
         suggestions = generate_image_edit_advice(image)
         return jsonify(suggestions)
-    except Exception as exc:
-        return jsonify({"message": str(exc)}), 500
+    except CaptionGenerationError as exc:
+        return jsonify({"message": str(exc)}), exc.status_code
+    except Exception:
+        current_app.logger.exception("Failed to generate AI image edit suggestions.")
+        return jsonify({"message": "Unable to generate image edit suggestions."}), 500
 @ai_bp.post("/suggest-replies")
 @token_required
 def suggest_replies():
@@ -70,12 +76,13 @@ def suggest_replies():
 
 
 @ai_bp.post("/process-message")
+@internal_api_required
 def process_message():
     """
     Internal/Worker endpoint to process messages for AI insights, 
     moderation, or smart suggestions.
     """
-    data = request.get_json() or {}
+    data = request.get_json(silent=True) or {}
     message_content = data.get("content", "")
     sender_id = data.get("sender_id")
     

@@ -77,8 +77,9 @@ export default function ShareSheet({ open, onClose, contentType, contentId, titl
     setSending(true);
     try {
       const payload = {
-        user_ids: selectedIds,
-        [contentType === "beat" ? "reel_id" : "post_id"]: contentId,
+        userIds: selectedIds,
+        postId: contentType === "post" ? contentId : null,
+        reelId: contentType === "beat" ? contentId : null,
       };
       await shareApi.sendShare(payload);
       hapticMedium();
@@ -124,7 +125,7 @@ export default function ShareSheet({ open, onClose, contentType, contentId, titl
       open={open} 
       onClose={onClose} 
       title={null}
-      maxHeight="85vh"
+      snapPoints={["85vh"]}
     >
       <div className="flex flex-col h-full bg-[#0a0a0a]">
         {/* Search Bar */}

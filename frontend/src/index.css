@@ -407,9 +407,6 @@ select {
   textarea,
   select {
     font-size: 16px !important;
-    transform: scale(0.875);
-    transform-origin: top left;
-    width: 114.285%; /* 1 / 0.875 to compensate for scale */
   }
 }
 
@@ -912,10 +909,12 @@ a {
   .animate-bounce-subtle {
     animation: bounce-subtle 2s infinite ease-in-out;
   }
-  .hide-scrollbar::-webkit-scrollbar {
+  .hide-scrollbar::-webkit-scrollbar,
+  .no-scrollbar::-webkit-scrollbar {
     display: none;
   }
-  .hide-scrollbar {
+  .hide-scrollbar,
+  .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
   }

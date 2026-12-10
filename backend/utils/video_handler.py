@@ -1,11 +1,21 @@
 import subprocess
+import tempfile
 from pathlib import Path
 from uuid import uuid4
 
-from flask import current_app, has_request_context, url_for
+from flask import current_app
 from werkzeug.datastructures import FileStorage
-from werkzeug.utils import secure_filename
+from werkzeug.utils import safe_join, secure_filename
 
+from utils.media_storage import (
+    MediaStorageError,
+    delete_cloudinary_asset,
+    is_cloudinary_configured,
+    is_production_env,
+    parse_cld_auth_ref,
+    parse_cloudinary_url,
+    upload_to_cloudinary,
+)
 
 ALLOWED_VIDEO_EXTENSIONS = {
     "mp4",
@@ -24,6 +34,8 @@ ALLOWED_VIDEO_MIME_PREFIXES = ("video/",)
 
 def ensure_video_structure(app=None):
     target_app = app or current_app
+    if (target_app.config.get("ENVIRONMENT") or "").lower() == "production":
+        return
     for folder_key in ("VIDEO_FOLDER", "REEL_VIDEO_FOLDER", "VIDEO_THUMBNAIL_FOLDER", "VIDEO_TEMP_FOLDER"):
         Path(target_app.config[folder_key]).mkdir(parents=True, exist_ok=True)
 
@@ -38,6 +50,9 @@ def build_video_url(relative_path):
 
     normalized_path = relative_path.replace("\\", "/")
     from utils.image_handler import build_media_url
+
+    if normalized_path.startswith(("http://", "https://", "cld-auth/", "videos/")):
+        return build_media_url(normalized_path)
     return build_media_url(f"videos/{normalized_path}")
 
 
@@ -45,7 +60,20 @@ def delete_video(relative_path):
     if not relative_path:
         return
 
-    target = Path(current_app.config["VIDEO_FOLDER"]) / relative_path
+    if parse_cld_auth_ref(relative_path) or parse_cloudinary_url(relative_path):
+        delete_cloudinary_asset(relative_path)
+        return
+
+    video_root = Path(current_app.config["VIDEO_FOLDER"]).resolve()
+    rel = relative_path.replace("\\", "/").removeprefix("videos/")
+    joined = safe_join(str(video_root), rel)
+    if not joined:
+        return
+    target = Path(joined).resolve()
+    try:
+        target.relative_to(video_root)
+    except ValueError:
+        return
     if target.exists():
         target.unlink()
 
@@ -74,7 +102,7 @@ def _probe_duration_seconds(video_path: Path):
     return float((result.stdout or "0").strip() or 0)
 
 
-def process_uploaded_video(file_storage: FileStorage):
+def _validate_video_upload(file_storage: FileStorage):
     if not file_storage or not file_storage.filename:
         raise ValueError("Please choose a video file.")
 
@@ -91,20 +119,17 @@ def process_uploaded_video(file_storage: FileStorage):
     if upload_size_mb > max_upload_mb:
         raise ValueError(f"Videos must be {max_upload_mb}MB or smaller.")
 
-    temp_folder = Path(current_app.config["VIDEO_TEMP_FOLDER"])
-    reel_folder = Path(current_app.config["REEL_VIDEO_FOLDER"])
-    thumbnail_folder = Path(current_app.config["VIDEO_THUMBNAIL_FOLDER"])
+    return filename
 
-    temp_folder.mkdir(parents=True, exist_ok=True)
-    reel_folder.mkdir(parents=True, exist_ok=True)
-    thumbnail_folder.mkdir(parents=True, exist_ok=True)
 
+def _transcode_video_to_dir(file_storage: FileStorage, filename: str, work_dir: Path, make_thumbnail: bool):
     temp_extension = filename.rsplit(".", 1)[1].lower()
     token = uuid4().hex
-    temp_path = temp_folder / f"{token}.{temp_extension}"
-    output_video_path = reel_folder / f"{token}.mp4"
-    output_thumbnail_path = thumbnail_folder / f"{token}.jpg"
+    temp_path = work_dir / f"{token}_in.{temp_extension}"
+    output_video_path = work_dir / f"{token}.mp4"
+    output_thumbnail_path = work_dir / f"{token}.jpg"
 
+    file_storage.stream.seek(0)
     file_storage.save(temp_path)
 
     compress_command = [
@@ -112,6 +137,8 @@ def process_uploaded_video(file_storage: FileStorage):
         "-y",
         "-i",
         str(temp_path),
+        "-map_metadata",
+        "-1",
         "-vf",
         "scale='min(720,iw)':-2",
         "-c:v",
@@ -145,91 +172,102 @@ def process_uploaded_video(file_storage: FileStorage):
             raise ValueError(f"Reels can be up to {max_minutes} minutes long.")
 
         subprocess.run(compress_command, check=True, capture_output=True, text=True)
-        subprocess.run(thumbnail_command, check=True, capture_output=True, text=True)
-    except ValueError:
-        if output_video_path.exists():
-            output_video_path.unlink()
-        if output_thumbnail_path.exists():
-            output_thumbnail_path.unlink()
-        raise
+        if make_thumbnail:
+            subprocess.run(thumbnail_command, check=True, capture_output=True, text=True)
     except FileNotFoundError as exc:
-        raise ValueError("ffmpeg/ffprobe is required to upload reels, but it was not found on this server.") from exc
+        raise ValueError("ffmpeg/ffprobe is required to upload videos, but it was not found on this server.") from exc
     except subprocess.CalledProcessError as exc:
-        if output_video_path.exists():
-            output_video_path.unlink()
-        if output_thumbnail_path.exists():
-            output_thumbnail_path.unlink()
-        stderr_output = exc.stderr.strip() or "Unknown ffmpeg error."
-        raise ValueError(f"ffmpeg could not process the uploaded reel: {stderr_output}") from exc
-    finally:
-        if temp_path.exists():
-            temp_path.unlink()
+        stderr_output = (exc.stderr or "").strip() or "Unknown ffmpeg error."
+        raise ValueError(f"ffmpeg could not process the uploaded video: {stderr_output}") from exc
 
-    return {
-        "video_path": f"reels/{output_video_path.name}",
-        "thumbnail_path": f"thumbnails/{output_thumbnail_path.name}",
-    }
+    return token, output_video_path, output_thumbnail_path if make_thumbnail else None
 
 
-def process_uploaded_story_video(file_storage: FileStorage):
-    if not file_storage or not file_storage.filename:
-        raise ValueError("Please choose a video file.")
+def process_uploaded_video(file_storage: FileStorage, access_mode="upload"):
+    filename = _validate_video_upload(file_storage)
+    use_cloud = is_cloudinary_configured()
+    if not use_cloud and is_production_env():
+        raise MediaStorageError("Cloudinary media storage is required in production.")
 
-    filename = secure_filename(file_storage.filename)
-    if not allowed_video_file(filename):
-        raise ValueError("Unsupported video type. Allowed types: mp4, mov, m4v, webm.")
+    if use_cloud:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, out_vid, out_thumb = _transcode_video_to_dir(
+                file_storage, filename, Path(tmp_dir), make_thumbnail=True
+            )
+            video_ref = upload_to_cloudinary(
+                out_vid,
+                folder="reels",
+                resource_type="video",
+                fmt="mp4",
+                access_mode=access_mode,
+                large_file=True,
+            )
+            try:
+                thumb_ref = upload_to_cloudinary(
+                    out_thumb,
+                    folder="thumbnails",
+                    resource_type="image",
+                    fmt="jpg",
+                    access_mode=access_mode,
+                )
+            except Exception:
+                delete_cloudinary_asset(video_ref)
+                raise
+            return {
+                "video_path": video_ref,
+                "thumbnail_path": thumb_ref,
+            }
 
-    mimetype = file_storage.mimetype or ""
-    if not (mimetype.startswith(ALLOWED_VIDEO_MIME_PREFIXES) or mimetype in {"application/octet-stream", "binary/octet-stream"}):
-        raise ValueError("Only video uploads are allowed.")
+    temp_folder = Path(current_app.config["VIDEO_TEMP_FOLDER"])
+    reel_folder = Path(current_app.config["REEL_VIDEO_FOLDER"])
+    thumbnail_folder = Path(current_app.config["VIDEO_THUMBNAIL_FOLDER"])
+    temp_folder.mkdir(parents=True, exist_ok=True)
+    reel_folder.mkdir(parents=True, exist_ok=True)
+    thumbnail_folder.mkdir(parents=True, exist_ok=True)
 
-    upload_size_mb = _uploaded_size_mb(file_storage)
-    max_upload_mb = current_app.config.get("MAX_VIDEO_UPLOAD_MB", 150)
-    if upload_size_mb > max_upload_mb:
-        raise ValueError(f"Videos must be {max_upload_mb}MB or smaller.")
+    with tempfile.TemporaryDirectory(dir=temp_folder) as tmp_dir:
+        token, out_vid, out_thumb = _transcode_video_to_dir(
+            file_storage, filename, Path(tmp_dir), make_thumbnail=True
+        )
+        final_video = reel_folder / f"{token}.mp4"
+        final_thumb = thumbnail_folder / f"{token}.jpg"
+        out_vid.replace(final_video)
+        out_thumb.replace(final_thumb)
+        return {
+            "video_path": f"reels/{final_video.name}",
+            "thumbnail_path": f"thumbnails/{final_thumb.name}",
+        }
+
+
+def process_uploaded_story_video(file_storage: FileStorage, access_mode="authenticated"):
+    filename = _validate_video_upload(file_storage)
+    use_cloud = is_cloudinary_configured()
+    if not use_cloud and is_production_env():
+        raise MediaStorageError("Cloudinary media storage is required in production.")
+
+    if use_cloud:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            _, out_vid, _ = _transcode_video_to_dir(
+                file_storage, filename, Path(tmp_dir), make_thumbnail=False
+            )
+            return upload_to_cloudinary(
+                out_vid,
+                folder="stories",
+                resource_type="video",
+                fmt="mp4",
+                access_mode=access_mode,
+                large_file=True,
+            )
 
     temp_folder = Path(current_app.config["VIDEO_TEMP_FOLDER"])
     story_folder = Path(current_app.config["STORY_FOLDER"])
-
     temp_folder.mkdir(parents=True, exist_ok=True)
     story_folder.mkdir(parents=True, exist_ok=True)
 
-    temp_extension = filename.rsplit(".", 1)[1].lower()
-    token = uuid4().hex
-    temp_path = temp_folder / f"{token}.{temp_extension}"
-    output_video_path = story_folder / f"{token}.mp4"
-
-    file_storage.save(temp_path)
-
-    compress_command = [
-        current_app.config["FFMPEG_BINARY"],
-        "-y",
-        "-i",
-        str(temp_path),
-        "-vf",
-        "scale='min(720,iw)':-2",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "28",
-        "-c:a",
-        "aac",
-        "-movflags",
-        "+faststart",
-        str(output_video_path),
-    ]
-
-    try:
-        subprocess.run(compress_command, check=True, capture_output=True, text=True)
-    except Exception as exc:
-        if output_video_path.exists():
-            output_video_path.unlink()
-        raise ValueError(f"ffmpeg could not process the uploaded story video: {exc}")
-    finally:
-        if temp_path.exists():
-            temp_path.unlink()
-
-    return f"videos/stories/{output_video_path.name}"
-
+    with tempfile.TemporaryDirectory(dir=temp_folder) as tmp_dir:
+        token, out_vid, _ = _transcode_video_to_dir(
+            file_storage, filename, Path(tmp_dir), make_thumbnail=False
+        )
+        final_video = story_folder / f"{token}.mp4"
+        out_vid.replace(final_video)
+        return f"videos/stories/{final_video.name}"

@@ -11,7 +11,7 @@ import AdaptiveMediaRenderer from "./AdaptiveMediaRenderer";
 import api from "../services/api";
 
 
-export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddStory, onDeleteBeat, onHideBeat, onBlockUser, currentUser }) {
+export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddStory, onDeleteBeat, onHideBeat, onBlockUser, onBeatUpdate, currentUser }) {
   const { containerRef, isActive } = useVideoAutoplay(`beat-${beat.id}`, 0.6);
   const videoRef = useRef(null);
   const [muted, setMuted] = useState(beat.is_muted !== false);
@@ -21,6 +21,8 @@ export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddS
   const [progress, setProgress] = useState(0);
   const [watchTime, setWatchTime] = useState(0);
   const [isFollowing, setIsFollowing] = useState(beat.author.is_following);
+  const [followBusy, setFollowBusy] = useState(false);
+  const followInFlightRef = useRef(false);
   const lastTapRef = useRef(0);
   const lastTapXRef = useRef(0);
   const longPressRef = useRef(null);
@@ -32,10 +34,13 @@ export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddS
   const handleFollowClick = async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    
+    if (followInFlightRef.current || followBusy) return;
+
+    followInFlightRef.current = true;
+    setFollowBusy(true);
     const previousState = isFollowing;
     setIsFollowing(!previousState);
-    
+
     try {
       if (previousState) {
         await api.post(`/unfollow/${beat.author.id}`);
@@ -45,6 +50,9 @@ export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddS
     } catch (err) {
       console.error("Failed to toggle follow status:", err);
       setIsFollowing(previousState);
+    } finally {
+      followInFlightRef.current = false;
+      setFollowBusy(false);
     }
   };
 
@@ -381,6 +389,7 @@ export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddS
             onDeleteBeat={onDeleteBeat}
             onHideBeat={onHideBeat}
             onBlockUser={onBlockUser}
+            onBeatUpdate={onBeatUpdate}
             currentUser={currentUser}
           />
         </div>
@@ -403,9 +412,10 @@ export default function BeatPlayer({ beat, index, nextReel, onToggleLike, onAddS
               {currentUser && beat.author && String(beat.author.id) !== String(currentUser.id) && (
                 <button 
                   onClick={handleFollowClick}
-                  className="px-3 py-1 rounded-full bg-white/10 backdrop-blur-md border border-white/20 text-[11px] font-black uppercase tracking-wider text-white transition-all hover:bg-white/20 active:scale-95 ml-2"
+                  disabled={followBusy}
+                  className="px-3 py-1 rounded-full bg-white/10 backdrop-blur-md border border-white/20 text-[11px] font-black uppercase tracking-wider text-white transition-all hover:bg-white/20 active:scale-95 disabled:opacity-50 ml-2"
                 >
-                  {isFollowing ? "Following" : "Follow"}
+                  {followBusy ? "..." : isFollowing ? "Following" : "Follow"}
                 </button>
               )}
             </Link>

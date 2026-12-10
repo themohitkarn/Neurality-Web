@@ -77,6 +77,11 @@ class SavedPost(db.Model):
     reel_id = db.Column(db.Integer, db.ForeignKey("reels.id", ondelete="CASCADE"), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
 
+    __table_args__ = (
+        db.UniqueConstraint("user_id", "post_id", name="uq_saved_post_user_post"),
+        db.UniqueConstraint("user_id", "reel_id", name="uq_saved_post_user_reel"),
+    )
+
     user = db.relationship("User", backref=db.backref("saved_posts_rel", lazy="dynamic"))
     post = db.relationship("Post", backref=db.backref("saved_by", lazy="dynamic"))
     reel = db.relationship("Reel", backref=db.backref("saved_by", lazy="dynamic"))
@@ -96,6 +101,19 @@ class PinnedPost(db.Model):
 
     user = db.relationship("User", backref=db.backref("pinned_posts", lazy="dynamic"))
     post = db.relationship("Post", backref=db.backref("pinned_by", lazy="dynamic"))
+
+
+class PinnedReel(db.Model):
+    """Reels pinned by their owner on the profile."""
+    __tablename__ = "pinned_reels"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    reel_id = db.Column(db.Integer, db.ForeignKey("reels.id", ondelete="CASCADE"), nullable=False)
+    position = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (db.UniqueConstraint("user_id", "reel_id", name="uq_pinned_reel"),)
 
 
 class StoryHighlight(db.Model):
@@ -191,6 +209,48 @@ class BlockedUser(db.Model):
 
     blocker = db.relationship("User", foreign_keys=[blocker_id], backref=db.backref("blocked_users", lazy="dynamic"))
     blocked = db.relationship("User", foreign_keys=[blocked_id])
+
+
+class MutedUser(db.Model):
+    """A user's private feed and notification mute list."""
+    __tablename__ = "muted_users"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    muted_user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (db.UniqueConstraint("user_id", "muted_user_id", name="uq_muted_user"),)
+    user = db.relationship("User", foreign_keys=[user_id])
+    muted_user = db.relationship("User", foreign_keys=[muted_user_id])
+
+
+class RestrictedUser(db.Model):
+    """A user's limited interaction list (message requests and hidden comments)."""
+    __tablename__ = "restricted_users"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    restricted_user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+
+    __table_args__ = (db.UniqueConstraint("user_id", "restricted_user_id", name="uq_restricted_user"),)
+    user = db.relationship("User", foreign_keys=[user_id])
+    restricted_user = db.relationship("User", foreign_keys=[restricted_user_id])
+
+
+class SupportTicket(db.Model):
+    __tablename__ = "support_tickets"
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    subject = db.Column(db.String(160), nullable=False)
+    message = db.Column(db.String(4000), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="open", index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
+    updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = db.relationship("User", backref=db.backref("support_tickets", lazy="dynamic", cascade="all, delete-orphan"))
 
 
 class HiddenContent(db.Model):

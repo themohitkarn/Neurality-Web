@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { Camera, /* baaki icons jo already hain */ } from "lucide-react";
-import { ArrowRight, Check, Heart, LockKeyhole, Menu, MessageCircle, Radio, ShieldCheck, Sparkles, UsersRound, X } from "lucide-react";
+import { ArrowRight, Camera, Check, Heart, LockKeyhole, Menu, MessageCircle, ShieldCheck, Sparkles, UsersRound, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import Footer from "../components/Footer";
 
@@ -17,7 +16,7 @@ function setMeta(selector, attribute, value) {
 }
 
 function Brand() {
-  return <Link to="/" className="landing-brand" aria-label="Neurality home"><span className="landing-brand-mark" aria-hidden="true">n</span><span>neurality</span></Link>;
+  return <Link to="/" className="landing-brand" aria-label="Neurality home"><span className="landing-brand-mark" aria-hidden="true">N</span><span>neurality</span></Link>;
 }
 
 function Avatar({ initials, className = "" }) {
@@ -29,19 +28,19 @@ function AppPreview() {
     <div className="landing-preview-orbit landing-preview-orbit-one" aria-hidden="true" />
     <div className="landing-preview-orbit landing-preview-orbit-two" aria-hidden="true" />
     <div className="landing-phone">
-      <div className="landing-phone-top"><span className="landing-phone-brand"><span className="landing-brand-mark">n</span> neurality</span><button className="landing-icon-button" aria-label="Notifications"><Heart size={18} /></button></div>
+      <div className="landing-phone-top"><span className="landing-phone-brand"><span className="landing-brand-mark">N</span> neurality</span><span className="landing-icon-button" aria-hidden="true"><Heart size={18} /></span></div>
       <div className="landing-story-row" aria-label="Stories preview">
         <div className="landing-story"><Avatar initials="You" className="landing-avatar-you" /><span>Your story</span></div>
-        <div className="landing-story"><Avatar initials="AM" className="landing-avatar-peach" /><span>Amaya</span></div>
-        <div className="landing-story"><Avatar initials="RK" className="landing-avatar-lilac" /><span>Rohan</span></div>
-        <div className="landing-story"><Avatar initials="SJ" className="landing-avatar-mint" /><span>Sana</span></div>
+        <div className="landing-story"><Avatar initials="Sh" className="landing-avatar-peach" /><span>Shreya</span></div>
+        <div className="landing-story"><Avatar initials="Sa" className="landing-avatar-lilac" /><span>Sadhana</span></div>
+        <div className="landing-story"><Avatar initials="Ar" className="landing-avatar-mint" /><span>Arnya</span></div>
       </div>
       <article className="landing-post">
-        <header><Avatar initials="AM" className="landing-avatar-peach landing-avatar-small" /><span><strong>amaya.m</strong><small>Just now · Close friends</small></span><span className="landing-post-more" aria-hidden="true">···</span></header>
+        <header><Avatar initials="AM" className="landing-avatar-peach landing-avatar-small" /><span><strong>Sadhana</strong><small>Just now · Close friends</small></span><span className="landing-post-more" aria-hidden="true">···</span></header>
         <div className="landing-post-art" role="img" aria-label="A warm abstract sunset illustration"><span className="landing-sun" /><span className="landing-hill landing-hill-back" /><span className="landing-hill landing-hill-front" /><span className="landing-post-note">slow mornings ☀️</span></div>
         <div className="landing-post-actions"><Heart size={18} /><MessageCircle size={18} /><span>Made for your people</span></div>
       </article>
-      <div className="landing-chat-bubble"><span className="landing-chat-icon"><MessageCircle size={17} /></span><span><strong>A little hello</strong><small>“This made me think of you 🌼”</small></span><Avatar initials="RK" className="landing-avatar-lilac landing-avatar-small" /></div>
+      <div className="landing-chat-bubble"><span className="landing-chat-icon"><MessageCircle size={17} /></span><span><strong>A little hello</strong><small>“This made me think of you 🌼”</small></span><Avatar initials="Sa" className="landing-avatar-lilac landing-avatar-small" /></div>
     </div>
     <div className="landing-float-note"><span className="landing-float-heart"><Heart size={15} fill="currentColor" /></span><span><strong>Your people, your pace</strong><small>Share what feels right</small></span></div>
   </div>;
@@ -68,11 +67,11 @@ export default function Landing() {
     setMeta('meta[property="og:type"]', "content", "website");
     setMeta('meta[property="og:title"]', "content", PAGE_TITLE);
     setMeta('meta[property="og:description"]', "content", PAGE_DESCRIPTION);
-    setMeta('meta[property="og:url"]', "content", "https://neurality.in/");
+    setMeta('meta[property="og:url"]', "content", "https://neurality.online/");
     setMeta('meta[name="twitter:card"]', "content", "summary_large_image");
     setMeta('meta[name="twitter:title"]', "content", PAGE_TITLE);
     setMeta('meta[name="twitter:description"]', "content", PAGE_DESCRIPTION);
-    setMeta('link[rel="canonical"]', "href", "https://neurality.in/");
+    setMeta('link[rel="canonical"]', "href", "https://neurality.online/");
 
     let jsonLd = document.getElementById("neurality-landing-jsonld");
     if (!jsonLd) {
@@ -85,7 +84,7 @@ export default function Landing() {
       "@context": "https://schema.org",
       "@type": "Organization",
       name: "Neurality",
-      url: "https://neurality.in/",
+      url: "https://neurality.online/",
       description: PAGE_DESCRIPTION,
     });
     return () => jsonLd?.remove();
@@ -96,7 +95,8 @@ export default function Landing() {
     <header className="landing-header">
       <div className="landing-header-inner"><Brand />
         <nav className="landing-desktop-nav" aria-label="Main navigation">
-          <Link to="/login" className="landing-login">Log in</Link><Link to="/signup" className="landing-button landing-button-small">Join Neurality <ArrowRight size={16} /></Link>
+          <Link to="/login" className="landing-login">Log in</Link>
+          <Link to="/signup" className="landing-button landing-button-small">Join Neurality <ArrowRight size={16} /></Link>
         </nav>
         <button type="button" className="landing-menu-toggle" aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={menuOpen} aria-controls="landing-mobile-nav" onClick={() => setMenuOpen((open) => !open)}>{menuOpen ? <X size={22} /> : <Menu size={22} />}</button>
       </div>

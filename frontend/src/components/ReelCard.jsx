@@ -5,11 +5,50 @@ import { Link } from "react-router-dom";
 import Avatar from "./Avatar";
 import BeatActionBar from "./BeatActionBar";
 import { useVideoAutoplay } from "../hooks/useVideoAutoplay";
+import { followApi } from "../services/api";
 
-export default function ReelCard({ reel, onToggleLike, onAddStory, autoplayEnabled = true }) {
+export default function ReelCard({
+  reel,
+  onToggleLike,
+  onAddStory,
+  onDeleteBeat,
+  onHideBeat,
+  onBlockUser,
+  onBeatUpdate,
+  currentUser,
+  autoplayEnabled = true,
+}) {
   const videoRef = useRef(null);
+  const followInFlightRef = useRef(false);
   const [isMuted, setIsMuted] = useState(false);
   const [manualPlaying, setManualPlaying] = useState(false);
+  const [isFollowing, setIsFollowing] = useState(Boolean(reel.author?.is_following));
+  const [followBusy, setFollowBusy] = useState(false);
+
+  const handleFollowClick = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (followInFlightRef.current || followBusy || !reel.author?.id) return;
+
+    followInFlightRef.current = true;
+    setFollowBusy(true);
+    const previousState = isFollowing;
+    setIsFollowing(!previousState);
+
+    try {
+      if (previousState) {
+        await followApi.unfollow(reel.author.id);
+      } else {
+        await followApi.follow(reel.author.id);
+      }
+    } catch (err) {
+      console.error("Failed to toggle follow status:", err);
+      setIsFollowing(previousState);
+    } finally {
+      followInFlightRef.current = false;
+      setFollowBusy(false);
+    }
+  };
 
   const { containerRef, isActive } = useVideoAutoplay(`reel-${reel.id}`, 0.65);
 
@@ -61,8 +100,13 @@ export default function ReelCard({ reel, onToggleLike, onAddStory, autoplayEnabl
             </div>
             <p className="text-[10px] text-white/60 uppercase tracking-widest font-black">Original Audio</p>
           </div>
-          <button className="px-3 py-1 rounded-full border border-white/30 text-[11px] font-bold text-white hover:bg-white/10 transition-colors">
-            Follow
+          <button
+            type="button"
+            onClick={handleFollowClick}
+            disabled={followBusy}
+            className="px-3 py-1 rounded-full border border-white/30 text-[11px] font-bold text-white hover:bg-white/10 transition-colors disabled:opacity-50"
+          >
+            {followBusy ? "..." : isFollowing ? "Following" : "Follow"}
           </button>
         </div>
 
@@ -85,6 +129,11 @@ export default function ReelCard({ reel, onToggleLike, onAddStory, autoplayEnabl
           beat={reel} 
           onToggleLike={onToggleLike} 
           onAddStory={() => onAddStory?.({ ...reel, type: "reel" })}
+          onDeleteBeat={onDeleteBeat}
+          onHideBeat={onHideBeat}
+          onBlockUser={onBlockUser}
+          onBeatUpdate={onBeatUpdate}
+          currentUser={currentUser}
         />
       </div>
     </article>

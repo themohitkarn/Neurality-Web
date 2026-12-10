@@ -1,5 +1,5 @@
 import { Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
-import { useState, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, useRef, lazy, Suspense } from "react";
 import { AnimatePresence } from "framer-motion";
 
 import Navbar from "./components/Navbar";
@@ -36,7 +36,23 @@ const NotFound = lazy(() => import("./pages/NotFound"));
 function AppShell() {
   const { user, logout } = useAuth();
   const location = useLocation();
-  const [isLocked, setIsLocked] = useState(user?.settings?.biometric_lock_enabled || false);
+  const [isLocked, setIsLocked] = useState(false);
+  const initializedUserLockRef = useRef(null);
+
+  useEffect(() => {
+    if (!user?.id) {
+      initializedUserLockRef.current = null;
+      setIsLocked(false);
+      return;
+    }
+    if (initializedUserLockRef.current === user.id) return;
+    initializedUserLockRef.current = user.id;
+    const settings = user.settings || {};
+    const hasConfiguredFactor =
+      Boolean(settings.app_lock_has_pin) ||
+      Number(settings.app_lock_passkey_count || 0) > 0;
+    setIsLocked(Boolean(settings.biometric_lock_enabled && hasConfiguredFactor));
+  }, [user]);
   const isChatPage = location.pathname.startsWith("/chat");
   useEffect(() => {
     const routeName = location.pathname.split("/").filter(Boolean)[0] || "home";
@@ -59,7 +75,12 @@ function AppShell() {
   return (
     <>
       <AnimatePresence>
-        {isLocked && <BiometricLock onUnlock={() => setIsLocked(false)} />}
+        {isLocked && (
+          <BiometricLock
+            onUnlock={() => setIsLocked(false)}
+            onLogout={logout}
+          />
+        )}
       </AnimatePresence>
       <div
         className={`min-h-screen min-h-[100dvh] overflow-x-clip ${!isChatPage ? "lg:grid lg:grid-cols-[240px_minmax(0,1fr)]" : "flex flex-col"} ${isLocked ? "blur-xl grayscale opacity-50 pointer-events-none" : ""}`}

@@ -1,13 +1,13 @@
 # Neurality
 
-Neurality is a social platform with a React + Vite frontend, a Flask + SQLAlchemy API, a Node.js realtime service, and a separate FastAPI service.
+Neurality is a social platform with a React + Vite frontend, a Flask + SQLAlchemy API, and a Node.js realtime service.
 
 ## Stack
 
 - Frontend: React, Vite, Tailwind CSS, Axios, React Router
 - Backend: Flask, Flask-SQLAlchemy, Flask-Bcrypt, JWT, Flask-CORS
-- Database: PostgreSQL via SQLAlchemy ORM (the realtime and FastAPI services also use PostgreSQL)
-- Storage: Local filesystem under `backend/static/uploads`
+- Database: PostgreSQL via SQLAlchemy ORM (the realtime service also uses PostgreSQL)
+- Storage: Cloudinary (`upload` public CDN for public media, `authenticated` signed URLs for private media, stories, and DMs)
 
 ## Features
 
@@ -151,6 +151,6 @@ For local sample data, set `SEED_DEMO_PASSWORD` to a random password of at least
 
 ## Notes
 
-- Uploaded images are stored in `backend/static/uploads/avatars`, `backend/static/uploads/posts`, and `backend/static/uploads/stories`.
+- Media uploads are stored in Cloudinary (`upload` public CDN for public media; `authenticated` short-lived signed URLs via `/api/media/...` for private posts, stories, and DMs). In production, `CLOUDINARY_*` credentials are required.
 - `app.py` creates tables automatically on start-up for local development.
 - If the feed is empty, seed the backend or create a first post from the app.

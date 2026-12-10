@@ -19,6 +19,9 @@ export default function Reels() {
   const [isStoryOpen, setIsStoryOpen] = useState(false);
   const [sharedContent, setSharedContent] = useState(null);
   const containerRef = useRef(null);
+  const uploadInFlightRef = useRef(false);
+  const likeInFlightRef = useRef(new Set());
+  const storyInFlightRef = useRef(false);
 
   const autoplayEnabled = user?.settings?.autoplay_reels !== false;
 
@@ -70,11 +73,13 @@ export default function Reels() {
 
   const handleUpload = async (event) => {
     event.preventDefault();
+    if (uploadInFlightRef.current || uploading) return;
     if (!selectedVideo) {
       setError("Choose a video before uploading a reel.");
       return;
     }
 
+    uploadInFlightRef.current = true;
     setUploading(true);
     setError("");
 
@@ -90,14 +95,17 @@ export default function Reels() {
     } catch (err) {
       setError(getErrorMessage(err));
     } finally {
+      uploadInFlightRef.current = false;
       setUploading(false);
     }
   };
 
   const handleToggleLike = async (reelId) => {
+    if (likeInFlightRef.current.has(reelId)) return;
     const target = reels.find((item) => item.id === reelId);
     if (!target) return;
 
+    likeInFlightRef.current.add(reelId);
     const optimistic = !target.is_liked;
     setReels((current) =>
       current.map((item) =>
@@ -105,7 +113,7 @@ export default function Reels() {
           ? {
               ...item,
               is_liked: optimistic,
-              likes_count: item.likes_count + (optimistic ? 1 : -1),
+              likes_count: Math.max(0, item.likes_count + (optimistic ? 1 : -1)),
             }
           : item,
       ),
@@ -137,6 +145,8 @@ export default function Reels() {
             : item,
         ),
       );
+    } finally {
+      likeInFlightRef.current.delete(reelId);
     }
   };
 
@@ -146,12 +156,45 @@ export default function Reels() {
   };
 
   const handlePublishStory = async (formData) => {
+    if (storyInFlightRef.current) return;
+    storyInFlightRef.current = true;
     try {
       await storyApi.create(formData);
     } catch (err) {
       console.error(err);
       alert("Failed to publish story");
+    } finally {
+      storyInFlightRef.current = false;
+      setIsStoryOpen(false);
+      setSharedContent(null);
     }
+  };
+
+  const handleDeleteBeat = async (reelId) => {
+    const previous = reels;
+    setReels((current) => current.filter((item) => item.id !== reelId));
+    try {
+      await reelApi.delete(reelId);
+    } catch (err) {
+      setReels(previous);
+      throw err;
+    }
+  };
+
+  const handleHideBeat = (reelId) => {
+    setReels((current) => current.filter((item) => item.id !== reelId));
+  };
+
+  const handleBlockUser = (authorId) => {
+    setReels((current) => current.filter((item) => item.author?.id !== authorId));
+  };
+
+  const handleBeatUpdate = (reelId, updated) => {
+    setReels((current) =>
+      current
+        .map((item) => (item.id === reelId ? { ...item, ...updated } : item))
+        .filter((item) => !item.is_archived)
+    );
   };
 
   return (
@@ -251,6 +294,11 @@ export default function Reels() {
                   reel={reel}
                   onToggleLike={handleToggleLike}
                   onAddStory={handleAddStory}
+                  onDeleteBeat={handleDeleteBeat}
+                  onHideBeat={handleHideBeat}
+                  onBlockUser={handleBlockUser}
+                  onBeatUpdate={handleBeatUpdate}
+                  currentUser={user}
                   autoplayEnabled={autoplayEnabled}
                 />
               ))}

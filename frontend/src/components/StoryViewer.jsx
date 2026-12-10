@@ -32,6 +32,8 @@ export default function StoryViewer({ group, open, onClose, allGroups, onNextGro
   const elapsedMsRef = useRef(0);
   const containerRef = useRef(null);
   const videoRef = useRef(null);
+  const replyInFlightRef = useRef(false);
+  const deleteInFlightRef = useRef(false);
   const STORY_DURATION = 5000;
   const { socket, isConnected } = useSocket();
   const [replyText, setReplyText] = useState("");
@@ -84,7 +86,8 @@ export default function StoryViewer({ group, open, onClose, allGroups, onNextGro
   useEffect(() => {
     elapsedMsRef.current = 0;
     setStoryProgress(0);
-  }, [activeIndex]);
+    replyInFlightRef.current = false;
+  }, [activeIndex, open]);
 
   /* Mark story as seen */
   useEffect(() => {
@@ -299,7 +302,8 @@ export default function StoryViewer({ group, open, onClose, allGroups, onNextGro
 
   const handleSendReply = (e) => {
     if (e) e.preventDefault();
-    if (!replyText.trim() || !socket || !isConnected) return;
+    if (!replyText.trim() || !socket || !isConnected || replyInFlightRef.current) return;
+    replyInFlightRef.current = true;
 
     socket.emit("message:send", {
       content: replyText.trim(),
@@ -316,7 +320,8 @@ export default function StoryViewer({ group, open, onClose, allGroups, onNextGro
   };
 
   const handleQuickReaction = (emoji) => {
-    if (!socket || !isConnected) return;
+    if (!socket || !isConnected || replyInFlightRef.current) return;
+    replyInFlightRef.current = true;
     
     socket.emit("message:send", {
       content: emoji,
@@ -347,7 +352,8 @@ export default function StoryViewer({ group, open, onClose, allGroups, onNextGro
   };
 
   const handleDeleteStory = async () => {
-    if (!activeStory?.id) return;
+    if (!activeStory?.id || deleteInFlightRef.current || isDeleting) return;
+    deleteInFlightRef.current = true;
     setIsDeleting(true);
     try {
       await storyApi.delete(activeStory.id);
@@ -356,6 +362,7 @@ export default function StoryViewer({ group, open, onClose, allGroups, onNextGro
     } catch (err) {
       console.error("Failed to delete story:", err);
     } finally {
+      deleteInFlightRef.current = false;
       setIsDeleting(false);
     }
   };

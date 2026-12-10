@@ -1,23 +1,26 @@
 importScripts("https://www.gstatic.com/firebasejs/9.1.3/firebase-app-compat.js");
 importScripts("https://www.gstatic.com/firebasejs/9.1.3/firebase-messaging-compat.js");
+importScripts("/firebase-config.js");
 
-firebase.initializeApp({
-  apiKey: "YOUR_API_KEY",
-  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
-  projectId: "YOUR_PROJECT_ID",
-  storageBucket: "YOUR_PROJECT_ID.appspot.com",
-  messagingSenderId: "YOUR_MESSAGING_SENDER_ID",
-  appId: "YOUR_APP_ID"
-});
+const firebaseConfig = self.__FIREBASE_CONFIG__ || {};
+const isConfigured = Boolean(
+  firebaseConfig.apiKey &&
+    firebaseConfig.projectId &&
+    firebaseConfig.messagingSenderId &&
+    firebaseConfig.appId
+);
 
-const messaging = firebase.messaging();
+if (isConfigured) {
+  firebase.initializeApp(firebaseConfig);
+  const messaging = firebase.messaging();
 
-messaging.onBackgroundMessage((payload) => {
-  const notificationTitle = payload.notification.title;
-  const notificationOptions = {
-    body: payload.notification.body,
-    icon: payload.notification.image || "/logo192.png",
-  };
+  messaging.onBackgroundMessage((payload) => {
+    const notificationTitle = payload?.notification?.title || "Neurality";
+    const notificationOptions = {
+      body: payload?.notification?.body || "",
+      icon: payload?.notification?.image || "/icon-192.png",
+    };
 
-  self.registration.showNotification(notificationTitle, notificationOptions);
-});
+    self.registration.showNotification(notificationTitle, notificationOptions);
+  });
+}

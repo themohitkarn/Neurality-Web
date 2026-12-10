@@ -1,9 +1,10 @@
 import re
 from datetime import datetime
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 
 from extensions import db
 from models.post import Post
@@ -300,11 +301,12 @@ def update_current_profile():
         if new_profile_pic:
             delete_image(new_profile_pic)
         return jsonify({"message": "That username or email is already in use."}), 409
-    except Exception as exc:
+    except Exception:
         db.session.rollback()
+        current_app.logger.exception("Failed to update user profile.")
         if new_profile_pic:
             delete_image(new_profile_pic)
-        return jsonify({"message": f"Unable to update profile: {exc}"}), 500
+        return jsonify({"message": "Unable to update profile."}), 500
 
     if new_profile_pic and old_profile_pic and old_profile_pic != new_profile_pic:
         delete_image(old_profile_pic)
@@ -432,23 +434,84 @@ def update_settings():
     }
 
     ALLOWED_META_KEYS = {
-        "accent_color", "custom_bg", "font_size", "compact_mode",
-        "sidebar_collapsed", "notification_sound", "message_preview",
+        "accent_color", "custom_bg", "custom_bg_card", "custom_bg_elevated",
+        "custom_border", "custom_text", "custom_accent", "custom_accent_end",
+        "amoled_mode", "ui_density", "font_size", "animation_intensity",
+        "compact_mode", "sidebar_collapsed", "notification_sound", "message_preview",
         "biometric_lock_enabled", "app_lock_timeout", "language",
         "haptic_feedback", "animation_speed", "chat_wallpaper",
+        "default_chat_theme", "default_disappearing_timer", "notif_sound",
+        "notif_vibration", "notif_likes", "notif_follows", "notif_comments",
+        "notif_reels", "notif_messages", "notif_mentions", "notif_stories",
+        "device_camera_enabled", "device_microphone_enabled", "device_notifications_enabled",
+        "device_permission_camera", "device_permission_mic",
+        "device_permission_storage", "device_permission_location",
+        "hidden_words", "content_autoplay", "content_datasaver",
+        "content_hqmedia", "content_airecom", "content_nsfw",
+        "content_sensitivity", "recommendation_tuning",
+        "app_lang", "app_archive_save", "app_tablet_layout",
+        "flag_early_access", "flag_dm_reactions_v2", "flag_ai_translation",
+        "flag_webrtc_calling_v2", "flag_beta_rollout_10", "flag_beta_reels_engine",
+        "flag_smart_preload", "flag_ai_feed_ranker", "flag_new_profile_layout",
+    }
+
+    BOOL_META_KEYS = {
+        "biometric_lock_enabled", "haptic_feedback", "amoled_mode",
+        "compact_mode", "sidebar_collapsed", "message_preview",
+        "notif_vibration", "notif_likes", "notif_follows", "notif_comments",
+        "notif_reels", "notif_messages", "notif_mentions", "notif_stories",
+        "device_camera_enabled", "device_microphone_enabled", "device_notifications_enabled",
+        "device_permission_camera", "device_permission_mic",
+        "device_permission_storage", "device_permission_location",
+        "content_autoplay", "content_datasaver", "content_hqmedia",
+        "content_airecom", "content_nsfw", "app_archive_save", "app_tablet_layout",
+        "flag_early_access", "flag_dm_reactions_v2", "flag_ai_translation",
+        "flag_webrtc_calling_v2", "flag_beta_rollout_10", "flag_beta_reels_engine",
+        "flag_smart_preload", "flag_ai_feed_ranker", "flag_new_profile_layout",
+    }
+
+    STRING_META_KEYS = {
+        "accent_color", "custom_bg", "custom_bg_card", "custom_bg_elevated",
+        "custom_border", "custom_text", "custom_accent", "custom_accent_end",
+        "font_size", "animation_intensity", "animation_speed", "language",
+        "chat_wallpaper", "notif_sound", "notification_sound",
+        "content_sensitivity", "recommendation_tuning", "app_lang",
     }
 
     for key, val in payload.items():
         if key not in model_columns and key in ALLOWED_META_KEYS:
+            if key == "default_chat_theme" and (not isinstance(val, str) or val not in {"default", "matcha", "lavender", "ocean", "sunset"}):
+                return jsonify({"message": "The selected chat theme is invalid."}), 400
+            if key == "default_disappearing_timer" and (isinstance(val, bool) or val not in {0, 60, 3600, 86400, 604800}):
+                return jsonify({"message": "The disappearing timer value is invalid."}), 400
+            if key == "ui_density" and (not isinstance(val, str) or val not in {"default", "compact", "cozy"}):
+                return jsonify({"message": "The UI density option is invalid."}), 400
+            if key == "hidden_words":
+                if not isinstance(val, list) or len(val) > 50 or any(not isinstance(w, str) or not w.strip() or len(w.strip()) > 40 for w in val):
+                    return jsonify({"message": "Hidden words must be a list of up to 50 short keywords."}), 400
+                meta[key] = [w.strip().lower() for w in val]
+                continue
+            if key in BOOL_META_KEYS and not isinstance(val, bool):
+                return jsonify({"message": "The setting value is invalid."}), 400
+            if key == "biometric_lock_enabled" and val is True:
+                from models.webauthn_credential import WebAuthnCredential
+                has_passkey = WebAuthnCredential.query.filter_by(user_id=g.current_user.id).count() > 0
+                if not g.current_user.app_lock_pin_hash and not has_passkey:
+                    return jsonify({"message": "Set an App Lock PIN or register a Passkey before enabling App Lock."}), 400
+            if key in STRING_META_KEYS and (not isinstance(val, str) or len(val) > 80):
+                return jsonify({"message": "The setting value is invalid."}), 400
+            if key == "app_lock_timeout" and (isinstance(val, bool) or not isinstance(val, int) or val < 0 or val > 86400):
+                return jsonify({"message": "The lock timeout value is invalid."}), 400
             meta[key] = val
 
     g.current_user.theme_metadata = json.dumps(meta)
 
     try:
         db.session.commit()
-    except Exception as exc:
+    except Exception:
         db.session.rollback()
-        return jsonify({"message": f"Unable to update settings: {exc}"}), 500
+        current_app.logger.exception("Failed to update user settings.")
+        return jsonify({"message": "Unable to update settings."}), 500
 
     return jsonify(
         {
@@ -474,10 +537,19 @@ def toggle_follow(user_id):
 
     try:
         result = toggle_follow_user(g.current_user, user_to_follow)
+        db.session.commit()
     except ValueError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 400
-
-    db.session.commit()
+    except (IntegrityError, StaleDataError):
+        db.session.rollback()
+        is_following = g.current_user.following.filter(User.id == user_to_follow.id).count() > 0
+        access_state = get_follow_access_state(g.current_user, user_to_follow)
+        result = {
+            "message": "Follow state updated.",
+            "following": is_following,
+            "follow_requested": access_state["follow_request_status"] == "pending" and access_state["follow_request_direction"] == "outgoing",
+        }
 
     access_state = get_follow_access_state(g.current_user, user_to_follow)
 
@@ -532,13 +604,23 @@ def respond_to_follow_request():
         follow_request = apply_follow_request_response(g.current_user, request_id, action)
         db.session.commit()
     except ValueError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 400
     except LookupError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 404
     except PermissionError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 403
     except RuntimeError as exc:
+        db.session.rollback()
         return jsonify({"message": str(exc)}), 400
+    except IntegrityError:
+        db.session.rollback()
+        from models.follow_request import FollowRequest
+        follow_request = db.session.get(FollowRequest, request_id)
+        if not follow_request:
+            return jsonify({"message": "Follow request not found."}), 404
 
     return jsonify(
         {

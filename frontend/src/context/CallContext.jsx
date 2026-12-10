@@ -75,6 +75,7 @@ export function CallProvider({ children }) {
       
       timeoutRef.current = setTimeout(() => {
         commService.rejectCall(data.from);
+        webrtc.cleanup();
         onCallEnded();
       }, 45000);
     };
@@ -84,7 +85,15 @@ export function CallProvider({ children }) {
       webrtc.handleAnswer(data.signal);
     };
 
-    const onCallRejected = () => onCallEnded();
+    const onCallRejected = () => {
+      webrtc.cleanup();
+      onCallEnded();
+    };
+
+    const onRemoteCallEnded = () => {
+      webrtc.cleanup();
+      onCallEnded();
+    };
 
     const onCallSignal = (data) => {
       if (data.signal?.type === "candidate") {
@@ -103,7 +112,7 @@ export function CallProvider({ children }) {
     commService.on("call:accepted", onCallAccepted);
     commService.on("call:rejected", onCallRejected);
     commService.on("call:signal", onCallSignal);
-    commService.on("call:ended", onCallEnded);
+    commService.on("call:ended", onRemoteCallEnded);
     commService.on("call:recovered", onCallRecovered);
 
     return () => {
@@ -111,7 +120,7 @@ export function CallProvider({ children }) {
       commService.off("call:accepted", onCallAccepted);
       commService.off("call:rejected", onCallRejected);
       commService.off("call:signal", onCallSignal);
-      commService.off("call:ended", onCallEnded);
+      commService.off("call:ended", onRemoteCallEnded);
       commService.off("call:recovered", onCallRecovered);
     };
   }, [isConnected, activeCall, webrtc, onCallEnded, user]);
@@ -153,8 +162,9 @@ export function CallProvider({ children }) {
     if (activeCall) {
       commService.rejectCall(activeCall.from_user.id);
     }
+    webrtc.cleanup();
     onCallEnded();
-  }, [activeCall, onCallEnded]);
+  }, [activeCall, webrtc, onCallEnded]);
 
   const value = {
     ...webrtc,

@@ -40,10 +40,12 @@ from routes import (
     story_bp,
     user_bp,
     system_bp,
+    app_lock_bp,
 )
 
 from utils.image_handler import ensure_upload_structure
 from utils.video_handler import ensure_video_structure
+from utils.media_storage import MediaStorageError, is_cloudinary_configured
 
 
 class JsonLogFormatter(logging.Formatter):
@@ -191,6 +193,15 @@ def create_app(config_class=Config):
         cors_allowed_origins=origins,
     )
 
+    if (
+        (app.config.get("ENVIRONMENT") or "").lower() == "production"
+        and not app.config.get("TESTING")
+        and not is_cloudinary_configured(app.config)
+    ):
+        raise RuntimeError(
+            "CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET are required in production."
+        )
+
     ensure_upload_structure(app)
     ensure_video_structure(app)
 
@@ -210,6 +221,9 @@ def create_app(config_class=Config):
     app.register_blueprint(notification_bp, url_prefix="/api/notifications")
     app.register_blueprint(chat_request_bp, url_prefix="/api/chat")
     app.register_blueprint(social_bp, url_prefix="/api/social")
+    from routes.support_routes import support_bp
+    app.register_blueprint(support_bp, url_prefix="/api/support")
+    app.register_blueprint(app_lock_bp, url_prefix="/api/app-lock")
     app.register_blueprint(highlight_bp, url_prefix="/api/highlights")
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
     app.register_blueprint(share_bp, url_prefix="/api/share")
@@ -294,7 +308,7 @@ def create_app(config_class=Config):
             "Unhandled request error.",
             extra={"request_id": request_id},
         )
-        if isinstance(exc, (SQLAlchemyError, RedisError, StorageError)):
+        if isinstance(exc, (SQLAlchemyError, RedisError, StorageError, MediaStorageError)):
             return jsonify({"message": "A required service is temporarily unavailable. Please try again."}), 503
         from utils.turnstile import TurnstileUnavailable
         if isinstance(exc, TurnstileUnavailable):

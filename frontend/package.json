@@ -8,9 +8,11 @@
   },
   "scripts": {
     "dev": "vite",
+    "lint": "eslint src",
     "build": "vite build",
-    "preview": "vite preview"
-    
+    "preview": "vite preview",
+    "test": "playwright test",
+    "test:unit": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.3.0",
@@ -26,7 +28,9 @@
     "@capacitor/splash-screen": "^8.0.1",
     "@capacitor/status-bar": "^8.0.2",
     "@emotion/is-prop-valid": "^1.4.0",
+    "@fontsource/inter": "^5.3.1",
     "axios": "^1.16.1",
+    "eslint": "^10.16.0",
     "firebase": "^12.13.0",
     "framer-motion": "^12.38.0",
     "html-to-image": "^1.11.13",
@@ -38,8 +42,10 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.3.0",
+    "@playwright/test": "^1.65.2",
     "@vitejs/plugin-react": "^4.7.0",
     "autoprefixer": "^10.4.21",
+    "globals": "^17.15.0",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "typescript": "^6.0.2",
